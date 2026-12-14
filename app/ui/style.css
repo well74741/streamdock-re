@@ -51,6 +51,16 @@ body {
 
 /* ---------------- main ---------------- */
 .main { min-width: 0; }
+.author-credit {
+  position: fixed;
+  right: 12px;
+  bottom: 8px;
+  z-index: 10;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
 .topbar { display: flex; align-items: center; padding: 16px 26px; backdrop-filter: blur(6px); }
 .topbar h1 { font-size: 17px; font-weight: 620; margin: 0; letter-spacing: .3px; }
 .spacer { flex: 1; }
@@ -1411,6 +1421,10 @@ html, body { overflow: hidden; height: 100%; }
 /* ==================== 设置区 v3：统一的卡片 / 按钮 / 开关 ==================== */
 .side { gap: 14px; }
 .set-card { padding: 16px 18px 18px; }
+/* fieldset 去掉浏览器默认外边距，灯效接管时整卡灰显且不可交互。 */
+#lighting-card { margin: 0; min-width: 0; }
+#lighting-card:disabled { filter: grayscale(1); opacity: .5; }
+.lighting-owner { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .set-card .card-head { align-items: center; margin-bottom: 12px; min-height: 26px; }
 .set-card .card-head h2 { font-size: 14px; }
 .set-card .card-head .muted { font-size: 12px; }

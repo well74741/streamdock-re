@@ -255,6 +255,15 @@
     const wasActive = !!effect.active, wasName = effect.name;
     effect = value;
     document.body.classList.toggle("effect-scene", !!value.active);
+    // disabled 禁用表单，inert 同时禁止色块点击和键盘焦点；退出只解锁，不改普通灯光设置。
+    const lighting = q("#lighting-card");
+    if (lighting) {
+      lighting.disabled = !!value.active;
+      lighting.inert = !!value.active;
+      lighting.setAttribute("aria-disabled", String(!!value.active));
+    }
+    const owner = q("#lighting-owner");
+    if (owner) owner.hidden = !value.active;
     q("#fx-stop").disabled = !value.active;
     const audio = value.audio || {};
     const fps = value.fps || {screens: 4, leds: 25, imageBudget: 60};

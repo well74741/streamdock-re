@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Stream Dock M18 控制台</title>
   <link rel="icon" href="icon.ico" />
-  <link rel="stylesheet" href="style.css?v=20261118guide1" />
+  <link rel="stylesheet" href="style.css?v=20261118lighting1" />
 </head>
 <body>
 <div class="app">
@@ -448,10 +448,11 @@
         </div>
 
         <div class="side">
-          <!-- 灯光 -->
-          <div class="card compact set-card">
+          <!-- 灯光：灯效运行时由场景接管，保留普通设置但禁用操作 -->
+          <fieldset class="card compact set-card" id="lighting-card" aria-label="灯光设置">
             <div class="card-head">
               <h2>灯光</h2>
+              <span id="lighting-owner" class="lighting-owner" hidden>灯效接管中</span>
               <span class="spacer"></span>
               <button class="set-link" id="reset-led" title="恢复为默认的流光效果">恢复默认</button>
             </div>
@@ -490,7 +491,7 @@
               <span>反向流动</span>
               <button class="switch" id="reverse-led" role="switch" aria-checked="false"><span></span></button>
             </div>
-          </div>
+          </fieldset>
 
           <!-- 待机画面：壁纸 / 幻灯片（都只是待机显示，不是场景） -->
           <div class="card compact set-card" id="standby-card">
@@ -672,8 +673,9 @@
     </div>
   </main>
 </div>
-<script src="gif-clock.js?v=20261118guide1"></script>
-<script src="effect-editor.js?v=20261118guide1"></script>
-<script src="app.js?v=20261118guide1"></script>
+<small class="author-credit" id="author-credit" title="作者">guoqing.wu</small>
+<script src="gif-clock.js?v=20261118lighting1"></script>
+<script src="effect-editor.js?v=20261118lighting1"></script>
+<script src="app.js?v=20261118lighting1"></script>
 </body>
 </html>

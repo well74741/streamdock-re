@@ -142,8 +142,10 @@ function throttle(fn, wait = 60) {
   };
 }
 
-const pushLighting = throttle((patch) => post("/api/lighting", patch), 70);
-const sendCustom = throttle(() => post("/api/lighting/custom", { colors: localCustom }), 140);
+// 灯效接管后丢弃尚未发出的节流请求，不让进入场景前的拖动修改普通灯光配置。
+const lightingOwned = () => document.body.classList.contains("effect-scene");
+const pushLighting = throttle((patch) => { if (!lightingOwned()) post("/api/lighting", patch); }, 70);
+const sendCustom = throttle(() => { if (!lightingOwned()) post("/api/lighting/custom", { colors: localCustom }); }, 140);
 
 function hexToRgb(hex) {
   const h = String(hex || "").replace("#", "");
@@ -513,6 +515,7 @@ function paintDots(colors) {
 }
 
 function paintAtIndex(i) {
+  if (lightingOwned()) return;
   const rgb = hexToRgb(currentColor);
   localCustom[i] = rgb;
   paintDotColor(i, rgb);
@@ -3201,6 +3204,15 @@ function setColor(c) {
 
 /* ------------------------------------------------------------------ 交互 */
 function bindUI() {
+  // 色块不是表单控件；除 inert 外再拦截事件，避免已排队的交互穿过禁用状态。
+  const lightingCard = $("#lighting-card");
+  for (const type of ["click", "input", "change"]) {
+    lightingCard?.addEventListener(type, (e) => {
+      if (!lightingOwned()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+  }
   // 设备设置弹窗
   const modal = $("#device-modal");
   const openDevice = () => modal && modal.classList.remove("hidden");
