@@ -6,8 +6,9 @@
 
 - 整板画布 `1000×740`，原点左上，x 向右、y 向下。按键、导航键、灯珠均使用 `core.KEY_POINTS / LED_POINTS` 的同一真实几何坐标。
 - 屏幕键 1–5 是底行，6–10 是中行，11–15 是顶行。导航键是 16、17、18。
-- `keys` 是 18 个几何对象；`screen=true` 的 15 个方形区域会缩放为设备单键 `64×64`。
+- `keys` 是 18 个几何对象；`screen=true` 的 15 个方形区域会缩放为设备单键 `64×64`。`M18FX.keySize`（64）与 `M18FX.keyGap`（27）给出物理间隙补偿：想画跨键连续的图形时，先在 `5*64+4*27 = 428` × `3*64+2*27 = 246` 的无缝逻辑画布上画整张图，再按每颗键的 64×64 切块贴到 `key.x±key.size/2, key.y±key.size/2`（`app/ui/effect-clock.js` 是完整示例）。
 - `leds` 是 24 个几何对象，`index` 从 0 开始，顺序与控制台灯珠一致；发送前仍应用控制台的硬件 offset/reverse 映射。
+- `M18FX.ring` 是控制台「灯光」设置区按内置灯效算出的外圈 22 颗颜色（`[[r,g,b]×22]`，随 poll 更新；模式 / 颜色 / 速度 / 亮度 / 反向流动 / 自定义 / 涟漪都生效）。灯效场景里灯光设置区仍可操作，外圈想沿用内置灯光时直接用它，`M18FX.ring` 为空时再回退自己的默认灯效。
 - **15键并行写屏（默认）**：官方 SDK 每写完一张键图都在**该 WebSocket 连接里固定 sleep 50ms**，同一连接的命令严格串行，所以单连接写 15 键要约 770ms、固件按键号自下而上一张张出现（分层错位的根源）。sleep 只阻塞自己那条连接：设备层为每个键固定开一条写图连接（同一键先后顺序不变，按键/灯珠仍走主连接；普通切场景、相册轮播的写图也走这套连接），每批末尾带 `gifLoopStatus` 作为该连接"已处理完"的回执。后端等上一批 15 条连接都回执后才发下一批（只发最新快照、不在 SDK 里排队），整板实测约 57ms、约 17 整板/秒，上限 20fps；宿主预算相应放宽到每秒 300 张。SDK 不支持 `gifLoopStatus` 或开不出额外连接时回退到下面的单连接预算模式。退出灯效先等写图连接写完再恢复原按键。M18 固件 V3.M18V3_E_HXJDF.03.021 实测 `setTemporaryBackgroundImgData` 整屏背景不显示、`setBackgroundGif` 返回 operation not supported，不能用整屏帧。
 - Worker 最多约 **25fps**，主窗口整板 JPEG 预览编码/读取约 **10fps**（双缓冲拉取，与状态轮询解耦）。LED 独立最多 **25fps**，只由最新颜色线程写入；屏幕批次不能把旧快照颜色回灌。快速图片批次内暂时让位，批次之间继续响应。最新颜色变全黑时同时清除单珠缓存与全灯颜色，约120ms、350ms后补发，稳定全黑时低频1秒补发一次；这不是硬件回执。新效果开始或退出灯效时停止清黑补发，不改变全局亮度/原场景。
 - **单连接回退模式：屏幕共享每秒最多 60 张 JPEG 的总预算**，保持原全板 4×15 的传输量不增加。预算等待放在批次之间，不能在15个键之间强制等待16.7ms制造扫屏。整份变化集必须来自同一张画布快照，预算不足就等下一帧，不能拆成不同时间的几行；前端仅在后端接受之后更新像素缓存，慢上传时不混合旧待发帧。后端同一批次固定快照，图片/一次refresh使用一份有界socket写入（多条合法WebSocket消息，不是JSON数组）。这不是硬件双缓冲：SDK没有显示回执，仍可能存在HID/面板扫描延迟。只有中排变化时一般约10–12次/屏/秒，全15屏变化仍约4次/屏/秒，实际取决于主机/SDK/设备。切换场景/设备会话取消旧任务，不累计帧队列。
@@ -25,6 +26,9 @@ M18FX.canvas                  // OffscreenCanvas，固定 1000×740
 M18FX.ctx                     // OffscreenCanvasRenderingContext2D
 M18FX.keys                    // [{key:1..18,x,y,size,screen:boolean}, ...]
 M18FX.leds                    // [{index:0..23,x,y}, ...]
+M18FX.keySize                 // 64（单键逻辑像素）
+M18FX.keyGap                  // 27（物理间隙补偿）
+M18FX.ring                    // 外圈 22 颗内置灯光颜色（来自「灯光」设置区）；无数据时为 null
 M18FX.audio                   // 每次 tick 更新的只读快照
 // { level:0..1, bands:[8个0..1], available:boolean, status:string }
 
@@ -252,8 +256,8 @@ app.effect_host_request(method, path, token, body=None)  # 返回JSON兼容对�
 
 | 方法 / 路径 | 数据 |
 |---|---|
-| GET `/effects/session` | 返回 `{code,width:1000,height:740,keys:[{key,x,y,size,screen}],leds:[{index,x,y}],fps:25,screenFps:20,imageBudget:60}`；poll 另返回 `parallel`（并行写屏时宿主预算放宽） |
-| GET `/effects/poll` | 返回 `{events:[{key,down,x,y,time}],audio:{level,bands,available,status},time}`；事件被消费，time单位毫秒 |
+| GET `/effects/session` | 返回 `{code,width:1000,height:740,keys:[{key,x,y,size,screen}],leds:[{index,x,y}],keySize:64,keyGap:27,fps:25,screenFps:20,imageBudget:60}`；poll 另返回 `parallel`（并行写屏时宿主预算放宽） |
+| GET `/effects/poll` | 返回 `{events:[{key,down,x,y,time}],audio:{level,bands,available,status},time,ring}`；事件被消费，time单位毫秒；`ring` 是「灯光」设置区按内置灯效算出的外圈 22 颗颜色 |
 | POST `/effects/frame` | `{seq,colors:[[r,g,b]×24],keys?:{"1":"data:image/jpeg;base64,...",...},screenSeq?:同一屏幕快照编号,screenColors?:配对24组RGB,preview?:"data:image/jpeg;base64,..."}` |
 | POST `/effects/log` | `{messages:[字符串,...]}` |
 | POST `/effects/error` | `{message:字符串}`；停止该会话，不自动重启 |

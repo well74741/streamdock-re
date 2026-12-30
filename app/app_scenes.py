@@ -285,6 +285,8 @@ class ScenesMixin:
         try:
             self._load_config()
             self._convert_builtin_plugins()
+            if self._restore_program_icons():
+                self._save_config()
             self._bind_page()
         finally:
             self._suspend_snapshot = False

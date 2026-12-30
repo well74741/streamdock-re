@@ -89,19 +89,23 @@ class LightingMixin:
             self.lighting["mode"] = "custom"
             self._dirty = True
 
-    def _compute(self, t: float):
-        if getattr(self, "_effect_active", False):
-            with self._effect_lock:
-                if self._effect_active:
-                    return [list(rgb) for rgb in self._effect_colors]
-        with self.lock:
-            cfg = dict(self.lighting)
+    def _lighting_ring(self, t: float, cfg: dict | None = None):
+        """按「灯光」设置算外圈 22 颗颜色（不含正面两颗）。
+
+        灯效场景（如数字时钟）通过 /effects/poll 的 ring 字段取这份结果，
+        让外圈沿用灯光设置区的模式 / 颜色 / 速度 / 亮度 / 反向流动 / 自定义涂色。
+        与 _compute 的规则保持一致：custom / ripple 原样返回，其余模式按「反向流动」翻转。
+        """
+        if cfg is None:
+            with self.lock:
+                cfg = dict(self.lighting)
+        n = int(getattr(self, "led_count", LED_COUNT) or 24) - 2   # 外圈 22 颗
         mode = cfg["mode"]
-        n = LED_COUNT - 2          # 外圈 22 颗
         if mode == "custom":
-            return [list(c) for c in cfg["custom"]]
+            custom = cfg.get("custom") or []
+            return [list(custom[i]) if i < len(custom) else [0, 0, 0] for i in range(n)]
         if mode == "ripple":
-            return self._ripple_frame(cfg, time.time())
+            return [list(c) for c in self._ripple_frame(cfg, time.time())[:n]]
         if mode == "off":
             ring = [[0, 0, 0]] * n
         elif mode == "solid":
@@ -128,10 +132,25 @@ class LightingMixin:
                 ring.append([int(c * k) for c in base])
         else:
             ring = [[0, 0, 0]] * n
-
-        # 正面两颗跟随"显示顺序"上固定位置的外圈灯，正反向都保持一致
+        # 反向流动：外圈逆序
         if self.effect_reverse:
             ring = ring[::-1]
+        return [list(c) for c in ring]
+
+    def _compute(self, t: float):
+        if getattr(self, "_effect_active", False):
+            with self._effect_lock:
+                if self._effect_active:
+                    return [list(rgb) for rgb in self._effect_colors]
+        with self.lock:
+            cfg = dict(self.lighting)
+        mode = cfg["mode"]
+        if mode == "custom":
+            return [list(c) for c in cfg["custom"]]
+        if mode == "ripple":
+            return self._ripple_frame(cfg, time.time())
+        ring = self._lighting_ring(t, cfg)
+        # 正面两颗跟随"显示顺序"上固定位置的外圈灯，正反向都保持一致
         front = [list(ring[4]), list(ring[11])]
         return list(ring) + front
 

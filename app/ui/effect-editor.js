@@ -255,15 +255,18 @@
     const wasActive = !!effect.active, wasName = effect.name;
     effect = value;
     document.body.classList.toggle("effect-scene", !!value.active);
-    // disabled 禁用表单，inert 同时禁止色块点击和键盘焦点；退出只解锁，不改普通灯光设置。
+    // 灯光设置区在灯效场景里照常可调：效果代码通过 M18FX.ring 取外圈内置灯光（如数字时钟）。
     const lighting = q("#lighting-card");
     if (lighting) {
-      lighting.disabled = !!value.active;
-      lighting.inert = !!value.active;
-      lighting.setAttribute("aria-disabled", String(!!value.active));
+      lighting.disabled = false;
+      lighting.inert = false;
+      lighting.removeAttribute("aria-disabled");
     }
     const owner = q("#lighting-owner");
-    if (owner) owner.hidden = !value.active;
+    if (owner) {
+      owner.textContent = "外圈沿用此设置";
+      owner.hidden = !value.active;
+    }
     q("#fx-stop").disabled = !value.active;
     const audio = value.audio || {};
     const fps = value.fps || {screens: 4, leds: 25, imageBudget: 60};

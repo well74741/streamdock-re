@@ -86,6 +86,20 @@ class BatchSdkTests(unittest.TestCase):
         self.assertEqual(messages[1]['payload'],{'r':0,'g':0,'b':0})
         self.assertFalse(any('Brightness' in m['event'] for m in messages))
 
+    def test_set_leds_with_clear_clears_cache_then_sets_colors(self):
+        wire=Wire();client=SDK.WSClient();client.sock=wire
+        device=SDK.DeviceWS(lambda *_:None);device._ws=client;device.path='test-device';device.session=1
+        colors=[[10,20,30]]*24
+        self.assertTrue(device.set_leds_with_clear(colors))
+        self.assertEqual(len(wire.calls),1)
+        messages=decoded(wire,3)
+        self.assertEqual([m['event'] for m in messages],['setSingleLedColor','setLEDColor','setSingleLedColor'])
+        self.assertEqual(messages[0]['payload']['colors'],[[0,0,0] for _ in range(24)])
+        self.assertEqual(messages[1]['payload'],{'r':0,'g':0,'b':0})
+        self.assertEqual(messages[2]['payload']['colors'],colors)
+        self.assertFalse(device.set_leds_with_clear([[0,0,0]]*23))
+        self.assertFalse(device.set_leds_with_clear([[256,0,0]]*24))
+
     def test_cancelled_or_invalid_batch_does_not_send(self):
         wire=Wire();client=SDK.WSClient();client.sock=wire
         device=SDK.DeviceWS(lambda *_:None);device._ws=client;device.path='test-device'

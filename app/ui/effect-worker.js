@@ -5,6 +5,7 @@
   const nativeListen = self.addEventListener.bind(self);
   const compile = Function;
   let api, canvas, ctx, config, handlers, colors, committed, frame = 0, previous = null;
+  let ring = null;
   let failed = false, messages = [], tick;
   function send(value, transfer = []) { nativePost(value, transfer); }
   function fail(error) {
@@ -37,9 +38,13 @@
     let audio = safeAudio(null);
     api = Object.freeze({
       version: 1, canvas, ctx, width: config.width, height: config.height,
+      keySize: Number(config.keySize) || 64,
+      keyGap: Number.isFinite(Number(config.keyGap)) ? Number(config.keyGap) : 27,
       keys: Object.freeze(config.keys.map(p => Object.freeze({...p}))),
       leds: Object.freeze(config.leds.map(p => Object.freeze({...p}))),
       get audio() { return audio; },
+      // 控制台「灯光」设置区按内置灯效算出的外圈 22 颗颜色（不带正面两颗）；没有时为空
+      get ring() { return ring; },
       on(event, fn) {
         if (!['key', 'frame'].includes(event) || typeof fn !== 'function') throw new Error('on 只支持 key/frame');
         if (handlers[event].length >= 32) throw new Error('每种事件最多 32 个处理函数');
@@ -81,6 +86,9 @@
     if (result && typeof result.then === 'function') throw new Error('灯效初始化必须同步');
     tick = data => {
       audio = safeAudio(data.audio);
+      ring = Array.isArray(data.ring) && data.ring.length
+        ? Object.freeze(data.ring.map(c => Object.freeze(Array.isArray(c) ? c.slice(0, 3).map(v => Math.max(0, Math.min(255, Math.round(Number(v) || 0)))) : [0, 0, 0])))
+        : null;
       for (const event of data.events.slice(0, 128)) emit('key', Object.freeze({...event}));
       const seconds = data.time / 1000;
       const dt = previous === null ? 1 / config.fps : Math.max(0, Math.min(0.25, seconds - previous));

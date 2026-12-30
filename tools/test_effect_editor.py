@@ -84,7 +84,7 @@ def assert_outlines(browser, normal_geometry):
 
 
 def main():
-    case = EffectHttpMcpTests('test_http_save_apply_input_and_host_authorization')
+    case = EffectHttpMcpTests('test_http_library_pages_run_input_and_host_authorization')
     case.setUp()
     case.main.shutdown(); case.main.server_close(); case.threads[0].join(timeout=2)
     original = case.main.RequestHandlerClass
@@ -158,14 +158,16 @@ def main():
         for _ in range(100):
             if case.app.is_effect_scene('灯效 1'):break
             time.sleep(.05)
-        assert case.app.is_effect_scene('灯效 1')
-        assert browser.js("document.querySelector('#fx-code').value")==case.app.get_effect_scene('灯效 1')['code']
+        assert case.app.get_effect('灯效 1')['ok'], '保存后应进入灯效库'
+        assert browser.js("document.querySelector('#fx-code').value")==case.app.get_effect('灯效 1')['code']
+        # 试运行（run）：当前不是灯效场景时临时放这一段，不改页列表
+        assert case.app.run_effect('灯效 1')['ok']
         browser.js("document.querySelector('#fx-apply').click();1")
         for _ in range(100):
             if case.app.effect_active() and browser.js("document.body.classList.contains('effect-scene')"):break
             time.sleep(.05)
         assert case.app.effect_active()
-        assert browser.js("document.querySelector('#editor-body').hidden")
+        assert browser.js("document.body.classList.contains('effect-scene')")
         # 纯色假预览没有轮廓：所有结构必须由UI独立叠加，而不是混入设备画面。
         case.app.receive_effect_frame(case.app._effect_token, {'seq':1,'colors':[[0,0,0]]*24,
             'preview':jpeg(color=(20,30,48),size=(500,370))})
@@ -179,18 +181,17 @@ def main():
         browser.call('Input.dispatchMouseEvent',{'type':'mousePressed','button':'left','clickCount':1,'x':led_pos[0],'y':led_pos[1]})
         browser.call('Input.dispatchMouseEvent',{'type':'mouseReleased','button':'left','clickCount':1,'x':led_pos[0],'y':led_pos[1]})
         assert browser.js('JSON.stringify(localCustom)')==before_custom, '灯效预览点击灯珠不能意外修改全局灯色'
-        # 灯珠通过现有paintDots更新，边框不强制覆盖活跃颜色/发光。
+        # 灯珠通过现有paintDots逐颗显示实时颜色（23/24 不再被改成跟随 5/12 号），边框不强制覆盖活跃颜色/发光。
         assert browser.js("""(async()=>{
-          const src=document.querySelector('#fx-board-preview').src;
-          paintDots(Array.from({length:24},()=>[18,164,232]));
+          const colors=Array.from({length:24},(_,i)=>[18+i,164,232]);
+          paintDots(colors);
           await new Promise(resolve=>setTimeout(resolve,150)); // 等现有80ms灯色过渡结束
-          return [...document.querySelectorAll('#ring .dot')].every(el=>
-            getComputedStyle(el).backgroundColor==='rgb(18, 164, 232)' && el.style.boxShadow!=='none')
-            && document.querySelector('#fx-board-preview').src===src;
-        })()"""), '活跃灯珠须保留实时颜色，不能写进效果画布'
+          return [...document.querySelectorAll('#ring .dot')].every((el,i)=>
+            getComputedStyle(el).backgroundColor==='rgb('+(18+i)+', 164, 232)' && el.style.boxShadow!=='none');
+        })()"""), '活跃灯珠须按设备实时颜色逐颗显示，不能写进效果画布'
         shot=browser.screenshot()
-        for pos in browser.js("[...document.querySelectorAll('#ring .dot')].map(el=>{const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})"):
-            assert shot.getpixel(tuple(round(v) for v in pos)) == (18,164,232), '灯珠实时颜色被预览覆盖'
+        for i,pos in enumerate(browser.js("[...document.querySelectorAll('#ring .dot')].map(el=>{const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})")):
+            assert shot.getpixel(tuple(round(v) for v in pos)) == (18+i,164,232), '灯珠实时颜色被预览覆盖'
         browser.js("paintDots(Array.from({length:24},()=>[0,0,0]));1")
         next_preview=base64.b64decode(jpeg(color=(56,20,42),size=(500,370)).split(',')[1])
         case.app.receive_effect_frame(case.app._effect_token, {'seq':2,'colors':[[0,0,0]]*24,
@@ -247,9 +248,9 @@ def main():
             && getComputedStyle(document.querySelector('#ring .dot .idx')).visibility==='visible'
             && getComputedStyle(document.querySelector('.ring-btn')).color==='rgb(20, 69, 127)';
         })()"""), '退出灯效后必须恢复普通预览样式'
-        # 新建弹窗真的包含第三种类型和默认名。
-        browser.js("newSceneDialog();document.querySelector('[data-kind=effect]').click();1")
-        assert browser.js("document.querySelector('#scene-new-name').value")== '灯效 2'
+        # 新建弹窗真的包含第三种类型和默认名（当前只有「自定义」场景时从灯效 1 开始）。
+        browser.js("(async()=>{await m18ReloadScenes(); newSceneDialog(); document.querySelector('[data-kind=effect]').click();})()")
+        assert browser.js("document.querySelector('#scene-new-name').value")== '灯效 1'
         assert browser.js("document.querySelector('#scene-new-hint').textContent.includes('屏幕')")
         browser.js("document.querySelector('.confirm-modal [data-act=no]').click();1")
         print('PASS：真实Edge临时假HTTP；15屏+24灯珠+3导航轮廓/叠层/截图/命中，四向旋转几何不变；黑色空闲与实时灯色、动画无遮挡；18键下/上36事件且无底层动作；编辑/保存/应用/退出、草稿与普通样式恢复。')

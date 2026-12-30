@@ -142,10 +142,9 @@ function throttle(fn, wait = 60) {
   };
 }
 
-// 灯效接管后丢弃尚未发出的节流请求，不让进入场景前的拖动修改普通灯光配置。
-const lightingOwned = () => document.body.classList.contains("effect-scene");
-const pushLighting = throttle((patch) => { if (!lightingOwned()) post("/api/lighting", patch); }, 70);
-const sendCustom = throttle(() => { if (!lightingOwned()) post("/api/lighting/custom", { colors: localCustom }); }, 140);
+// 灯光设置区在灯效场景里也照常可用：外圈灯珠的灯效（如数字时钟）会沿用这里的设置。
+const pushLighting = throttle((patch) => { post("/api/lighting", patch); }, 70);
+const sendCustom = throttle(() => { post("/api/lighting/custom", { colors: localCustom }); }, 140);
 
 function hexToRgb(hex) {
   const h = String(hex || "").replace("#", "");
@@ -262,6 +261,8 @@ function buildBoard() {
       <span class="cell-act" hidden></span>`;
     cell.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      // 灯效接管时点按键只交给灯效互动（由 effect-editor.js 的捕获监听转发），不选中普通按键编辑
+      if (state?.effect?.active) return;
       selectKey(n);
     });
     cell.addEventListener("dragover", (e) => {
@@ -466,6 +467,8 @@ function buildRing() {
     btn.style.top = (y / RING_H) * 100 + "%";
     btn.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
+      // 灯效接管时导航键同样只交给灯效互动，不进入普通按键编辑
+      if (state?.effect?.active) return;
       selectKey(16 + i);
     });
     btn.addEventListener("dragover", (e) => {
@@ -499,23 +502,13 @@ function paintDotColor(i, rgb) {
 function paintDots(colors) {
   if (!colors) return;
   lastFrame = colors;
+  // 24 颗灯珠按设备实际颜色逐颗显示（与设备一致，不再把 23/24 改成跟随 5/12 号）
   for (let i = 0; i < segments.length && i < colors.length; i++) {
     paintDotColor(i, colors[i]);
-  }
-  // 正面两颗（23/24）跟随显示顺序上的 5 号和 12 号，正反向都一致
-  if (segments.length >= 24) {
-    [22, 23].forEach((front, k) => {
-      const src = segments[[4, 11][k]];
-      if (src && segments[front]) {
-        segments[front].style.background = src.style.background;
-        segments[front].style.boxShadow = src.style.boxShadow;
-      }
-    });
   }
 }
 
 function paintAtIndex(i) {
-  if (lightingOwned()) return;
   const rgb = hexToRgb(currentColor);
   localCustom[i] = rgb;
   paintDotColor(i, rgb);
@@ -3204,15 +3197,6 @@ function setColor(c) {
 
 /* ------------------------------------------------------------------ 交互 */
 function bindUI() {
-  // 色块不是表单控件；除 inert 外再拦截事件，避免已排队的交互穿过禁用状态。
-  const lightingCard = $("#lighting-card");
-  for (const type of ["click", "input", "change"]) {
-    lightingCard?.addEventListener(type, (e) => {
-      if (!lightingOwned()) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }, true);
-  }
   // 设备设置弹窗
   const modal = $("#device-modal");
   const openDevice = () => modal && modal.classList.remove("hidden");

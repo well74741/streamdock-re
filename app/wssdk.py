@@ -724,6 +724,34 @@ class DeviceWS:
         payload = {"colors": [[int(c[0]), int(c[1]), int(c[2])] for c in colors]}
         return self._send("setSingleLedColor", payload)
 
+    def set_leds_with_clear(self, colors) -> bool:
+        """先清零单珠缓存与全灯颜色，再写入新的 24 颗颜色（同一次 socket 写入）。
+
+        固件对 setSingleLedColor 里的 [0,0,0] 有时不生效：只发新颜色时，
+        原本亮着、新帧里变暗的灯珠会留下残影。先清零再设色，暗灯才能真正熄灭。
+        """
+        ws, path, session = self._ws, self.path, self.session
+        if not ws or not path or not isinstance(colors, (list, tuple)) or len(colors) != 24:
+            return False
+        try:
+            cleaned = [[int(c[0]), int(c[1]), int(c[2])] for c in colors]
+            if any(any(v < 0 or v > 255 for v in rgb) for rgb in cleaned):
+                return False
+        except (TypeError, ValueError):
+            return False
+        messages = [
+            {"event": "setSingleLedColor", "path": path, "payload": {"colors": [[0, 0, 0] for _ in range(24)]}},
+            {"event": "setLEDColor", "path": path, "payload": {"r": 0, "g": 0, "b": 0}},
+            {"event": "setSingleLedColor", "path": path, "payload": {"colors": cleaned}},
+        ]
+        try:
+            if ws is not self._ws or path != self.path or session != self.session:
+                return False
+            ws.send_json_batch(messages)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def clear_leds(self) -> bool:
         """同时清零SDK单珠缓存与全灯颜色；两条消息原序连续发送，不改亮度。"""
         ws, path, session = self._ws, self.path, self.session

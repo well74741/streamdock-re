@@ -49,8 +49,18 @@ class Browser:
             if hasattr(self, 'process') and self.process.poll() is None:
                 self.process.kill(); self.process.wait(timeout=5)
             if hasattr(self, 'profile'):
-                self.profile.cleanup()
+                self._cleanup_profile()
             raise
+
+    def _cleanup_profile(self):
+        # Job 关闭后浏览器子进程要过一会儿才释放缓存文件；清理失败不影响测试结果
+        for _ in range(10):
+            try:
+                self.profile.cleanup()
+                return
+            except OSError:
+                time.sleep(.2)
+        self.profile._finalizer.detach()
 
     def _start(self):
         self.profile = tempfile.TemporaryDirectory(prefix="m18-gif-clock-")
@@ -61,15 +71,17 @@ class Browser:
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.job = test_browser_job(self.process)
         marker = Path(self.profile.name) / "DevToolsActivePort"
+        # Edge 的启动器进程会先把浏览器交给子进程后立刻退出（子进程在同一个 Job 里），
+        # 所以不能因为启动器 poll() 非空就判定启动失败，要等 DevToolsActivePort 出现。
         for _ in range(150):
             try:
                 self.port = int(marker.read_text().splitlines()[0])
                 break
             except (OSError, ValueError, IndexError):
-                if self.process.poll() is not None:
-                    raise RuntimeError('测试浏览器未正常启动')
                 time.sleep(.1)
         else:
+            if self.process.poll() is not None:
+                raise RuntimeError('测试浏览器未正常启动')
             raise TimeoutError('测试浏览器未提供调试端口')
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json", timeout=5) as response:
             tab = next(t for t in json.load(response) if t["type"] == "page")
@@ -144,7 +156,7 @@ class Browser:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait(timeout=5)
-        self.profile.cleanup()
+        self._cleanup_profile()
 
 
 def main():

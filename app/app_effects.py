@@ -22,7 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from PIL import Image
-from core import KEY_POINTS, LED_POINTS
+from core import KEY_GAP, KEY_POINTS, KEY_SIZE, LED_POINTS
 from audio_loopback import AudioLoopback
 
 MAX_EFFECT_BODY = 512 * 1024
@@ -434,14 +434,24 @@ class EffectsMixin:
                                  for k, (x, y) in KEY_POINTS.items()],
                         "leds": [{"index": i, "x": x, "y": y}
                                  for i, (x, y) in enumerate(LED_POINTS)],
+                        # 物理间隙补偿：单键 64px、键间 27px（拼成 428×246 无缝逻辑画布）
+                        "keySize": KEY_SIZE, "keyGap": KEY_GAP,
                         "fps": 25, "screenFps": 20, "imageBudget": 60}
             if method == "GET" and path == "/effects/poll":
                 self._effect_last_poll = now
                 events = list(self._effect_events)
                 self._effect_events.clear()
+                # 外圈 22 颗按「灯光」设置区的内置灯效实时计算（模式 / 颜色 / 速度 / 反向 / 自定义 / 涟漪）
+                ring = []
+                if hasattr(self, "_lighting_ring"):
+                    try:
+                        ring = self._lighting_ring(time.time() - getattr(self, "_t0", 0.0))
+                    except Exception as exc:  # noqa: BLE001
+                        self._effect_log("error", f"内置灯光计算失败：{exc}")
+                        ring = []
                 return {"events": events, "audio": self._effect_audio.snapshot(),
                         "time": (now - self._effect_started) * 1000,
-                        "parallel": self._effect_parallel()}
+                        "parallel": self._effect_parallel(), "ring": ring}
             if method == "POST" and path == "/effects/frame":
                 return self.receive_effect_frame(token, body)
             if method == "POST" and path == "/effects/log":
@@ -571,7 +581,16 @@ class EffectsMixin:
                     and (digest != self._effect_led_hash or black_due)
                     and not self._effect_blocked() and not getattr(self, "_pushing", False)):
                 self._effect_last_led = now
-                ok = self._clear_effect_leds(frame) if dark else bool(self.device.set_leds(self._to_hw(frame)))
+                if dark:
+                    ok = self._clear_effect_leds(frame)
+                else:
+                    hw = self._to_hw(frame)
+                    # 一帧里既有亮灯又有暗灯时先清再设：固件对单独的 [0,0,0] 可能不生效，会留下旧颜色
+                    partial = any(not any(rgb) for rgb in frame)
+                    if partial and hasattr(self.device, "set_leds_with_clear"):
+                        ok = bool(self.device.set_leds_with_clear(hw))
+                    else:
+                        ok = bool(self.device.set_leds(hw))
                 if ok:
                     self._effect_led_hash = digest
                     self._effect_metrics["leds"] += 1

@@ -125,17 +125,20 @@ def main():
             assert browser.js("state.effect.active && document.querySelector('#editor-body').hidden")
             assert browser.js("document.querySelector('#fx-count').textContent==='1'")
             assert browser.js("!document.querySelector('#wallpaper-gap') && !document.querySelector('#as-gap')")
-            # 灯效接管：整卡灰显，表单控件和非表单色块都不能写入普通灯光设置。
-            lighting_before = json.dumps(app.lighting, sort_keys=True)
-            assert browser.js("document.querySelector('#lighting-card').disabled && document.querySelector('#lighting-card').inert")
-            assert browser.js("[...document.querySelectorAll('#lighting-card button, #lighting-card input')].every(el => el.matches(':disabled'))")
-            assert browser.js("getComputedStyle(document.querySelector('#lighting-card')).filter==='grayscale(1)' && getComputedStyle(document.querySelector('#lighting-card')).opacity==='0.5'")
-            assert browser.js("!document.querySelector('#lighting-owner').hidden")
-            assert browser.js("document.querySelector('#speed').focus(); document.activeElement.id!=='speed'")
-            browser.js("window.lightingWrites=[]; window.originalFetch=window.fetch; window.fetch=(url,...args)=>{if(String(url).startsWith('/api/lighting')) lightingWrites.push(String(url)); return originalFetch(url,...args)}; document.querySelector('#swatches .sw').click(); document.querySelector('#reset-led').click(); document.querySelector('#speed').dispatchEvent(new Event('input',{bubbles:true})); pushLighting({brightness:23}); sendCustom(); 1")
-            time.sleep(.2)
-            assert browser.js("lightingWrites.length===0"), '禁用期间不能发送灯光设置请求'
-            assert json.dumps(app.lighting, sort_keys=True) == lighting_before
+            # 灯效场景里灯光设置区照常可调：外圈沿用内置灯光设置（M18FX.ring 随 /effects/poll 下发）。
+            lighting_before = json.loads(json.dumps(app.lighting))
+            assert browser.js("!document.querySelector('#lighting-card').disabled && !document.querySelector('#lighting-card').inert")
+            assert browser.js("[...document.querySelectorAll('#lighting-card button, #lighting-card input')].every(el => !el.matches(':disabled'))")
+            assert browser.js("getComputedStyle(document.querySelector('#lighting-card')).filter==='none' && getComputedStyle(document.querySelector('#lighting-card')).opacity==='1'")
+            assert browser.js("!document.querySelector('#lighting-owner').hidden && document.querySelector('#lighting-owner').textContent==='外圈沿用此设置'")
+            browser.js("window.lightingWrites=[]; window.originalFetch=window.fetch; window.fetch=(url,...args)=>{if(String(url).startsWith('/api/lighting')) lightingWrites.push(String(url)); return originalFetch(url,...args)}; document.querySelector('#modes [data-mode=solid]').click(); 1")
+            for _ in range(80):
+                if app.lighting['mode'] == 'solid': break
+                time.sleep(.05)
+            assert app.lighting['mode'] == 'solid' and browser.js("lightingWrites.length>0"), '灯效场景里改灯光设置应真正写入'
+            app.set_lighting({k: lighting_before[k] for k in ('mode', 'color', 'speed', 'brightness')})
+            time.sleep(.1)
+            assert json.dumps(app.lighting, sort_keys=True) == json.dumps(lighting_before, sort_keys=True)
             assert browser.js("document.querySelector('#author-credit').textContent==='guoqing.wu' && getComputedStyle(document.querySelector('#author-credit')).position==='fixed'")
             for width in (1600, 1050):
                 browser.call('Emulation.setDeviceMetricsOverride', {'width': width, 'height': 1000, 'deviceScaleFactor': 1, 'mobile': False})
@@ -195,15 +198,15 @@ def main():
             assert browser.js("!document.querySelector('#lighting-card').inert && document.querySelector('#lighting-owner').hidden")
             assert browser.js("[...document.querySelectorAll('#lighting-card button, #lighting-card input')].every(el => !el.matches(':disabled'))")
             assert browser.js("getComputedStyle(document.querySelector('#lighting-card')).filter==='none' && getComputedStyle(document.querySelector('#lighting-card')).opacity==='1'")
-            assert json.dumps(app.lighting, sort_keys=True) == lighting_before, '退出后应保留原普通灯光配置'
+            assert json.dumps(app.lighting, sort_keys=True) == json.dumps(lighting_before, sort_keys=True), '退出后应保留原普通灯光配置'
             browser.js("document.querySelector('#modes [data-mode=solid]').click();1")
             for _ in range(80):
                 if app.lighting['mode']=='solid':break
                 time.sleep(.05)
-            assert app.lighting['mode']=='solid' and browser.js("lightingWrites.length>0"), '退出后灯光设置恢复可用'
+            assert app.lighting['mode']=='solid' and browser.js("lightingWrites.length>0"), '退出后灯光设置照常可用'
             if os.environ.get('M18_SMOKE_BASE_CSS'):
                 check_css(browser, Path(os.environ['M18_SMOKE_BASE_CSS']))
-            print('PASS：完整App临时数据启动、灯效后台宿主、音频状态、导航波纹、15键并行写屏、24LED假发送、完整UI首次灯效预览、灯效库网格/页面编辑区/加页/长按切页/按键层编辑、灯光灰显/禁用/退出恢复/配置保留、右下角作者署名、退出等写完再恢复。')
+            print('PASS：完整App临时数据启动、灯效后台宿主、音频状态、导航波纹、15键并行写屏、24LED假发送、完整UI首次灯效预览、灯效库网格/页面编辑区/加页/长按切页/按键层编辑、灯效场景灯光设置可调/外圈沿用内置灯光/退出后配置保留、右下角作者署名、退出等写完再恢复。')
         finally:
             if browser:browser.close()
             app.close_effects()

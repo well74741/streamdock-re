@@ -200,6 +200,9 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         self._upgrade_effect_templates()
         self._load_config()
         self.device.image_rotation = self.rotation
+        # 程序键的图标存进上传目录；旧配置里丢了的（只记着缓存文件名）按程序路径补回来
+        if self._restore_program_icons():
+            self._save_config()
         if self._convert_builtin_plugins():
             self._save_config()
         self._bind_page()

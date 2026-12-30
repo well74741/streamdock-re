@@ -155,6 +155,9 @@ class MediaMixin:
         if data is None:
             return False
         self.key_overrides[key] = data
+        act = self.key_actions.get(key)
+        if isinstance(act, dict):
+            act.pop("noIcon", None)     # 重新设了画面：以后允许自动补回程序图标
         self._save_config()
         self._apply_key(key)
         self.device.refresh()
@@ -164,6 +167,10 @@ class MediaMixin:
         if key not in self.key_overrides:
             return False
         self.key_overrides.pop(key, None)
+        # 用户主动清掉程序键的图片：记一下，重启后不要自动补回图标
+        act = self.key_actions.get(key)
+        if isinstance(act, dict) and act.get("type") == "launch" and not act.get("noIcon"):
+            act["noIcon"] = True
         self._save_config()
         # 以前这里会整屏铺壁纸（像进了待机），只重画这一个键就够了
         if self.device.connected and not self.in_standby:
@@ -1132,12 +1139,37 @@ class MediaMixin:
             shell32 = ctypes.windll.shell32
             user32 = ctypes.windll.user32
             gdi32 = ctypes.windll.gdi32
+            # 64 位 HICON/HDC/HBITMAP 句柄：不声明 argtypes 会被当成有符号 int，部分程序句柄高位为 1 时溢出
+            P = ctypes.c_void_p
+            shell32.SHGetFileInfoW.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p,
+                                               wintypes.UINT, wintypes.UINT]
+            shell32.SHGetFileInfoW.restype = ctypes.c_size_t
+            user32.GetDC.argtypes = [P]
+            user32.GetDC.restype = P
+            user32.ReleaseDC.argtypes = [P, P]
+            user32.ReleaseDC.restype = ctypes.c_int
+            user32.DrawIconEx.argtypes = [P, ctypes.c_int, ctypes.c_int, P, ctypes.c_int, ctypes.c_int,
+                                          wintypes.UINT, P, wintypes.UINT]  # hdc,x,y,hicon,w,h,istep,brush,flags
+            user32.DrawIconEx.restype = ctypes.c_int
+            user32.DestroyIcon.argtypes = [P]
+            user32.DestroyIcon.restype = ctypes.c_int
+            gdi32.CreateCompatibleDC.argtypes = [P]
+            gdi32.CreateCompatibleDC.restype = P
+            gdi32.CreateDIBSection.argtypes = [P, ctypes.c_void_p, wintypes.UINT,
+                                               ctypes.c_void_p, P, wintypes.DWORD]
+            gdi32.CreateDIBSection.restype = P
+            gdi32.SelectObject.argtypes = [P, P]
+            gdi32.SelectObject.restype = P
+            gdi32.DeleteObject.argtypes = [P]
+            gdi32.DeleteObject.restype = ctypes.c_int
+            gdi32.DeleteDC.argtypes = [P]
+            gdi32.DeleteDC.restype = ctypes.c_int
             info = SHFILEINFO()
             SHGFI_ICON, SHGFI_LARGEICON = 0x100, 0x0
-            if not shell32.SHGetFileInfoW(ctypes.c_wchar_p(path), 0, ctypes.byref(info),
+            if not shell32.SHGetFileInfoW(path, 0, ctypes.byref(info),
                                           ctypes.sizeof(info), SHGFI_ICON | SHGFI_LARGEICON):
                 return None
-            hicon = info.hIcon
+            hicon = info.hIcon & 0xFFFFFFFFFFFFFFFF
             if not hicon:
                 return None
             bmi = BITMAPINFO()
@@ -1172,9 +1204,67 @@ class MediaMixin:
         finally:
             try:
                 if hicon:
-                    ctypes.windll.user32.DestroyIcon(hicon)
+                    user32.DestroyIcon(hicon)
             except Exception:  # noqa: BLE001
                 pass
+
+    def _persist_program_icon(self, path: str) -> str | None:
+        """把程序图标从临时缓存存进上传目录（按内容哈希命名），重启后还能按文件名找回来。"""
+        cached = self.program_icon(path)
+        if not cached or not os.path.isfile(cached):
+            return None
+        try:
+            with open(cached, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return None
+        if not data:
+            return None
+        name = f"prog_{hashlib.sha1(data).hexdigest()[:16]}.png"
+        dst = os.path.join(UPLOAD_DIR, name)
+        if os.path.isfile(dst):
+            return dst
+        try:
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            tmp = dst + ".tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, dst)
+        except OSError as exc:
+            log(f"保存程序图标失败：{exc}")
+            return None
+        return dst
+
+    def _restore_program_icons(self) -> bool:
+        """给只有启动动作、没有图片的键补回程序图标。
+
+        旧版本把图标只存在 cache/lib-thumb 里，配置里记的又是临时文件名，
+        重启后 _load_config 找不到文件就把图标丢了。这里按动作里的程序路径重新取一次。
+        """
+        changed = False
+        for page in self.pages:
+            images = page.get("images")
+            actions = page.get("actions")
+            if not isinstance(images, dict) or not isinstance(actions, dict):
+                continue
+            for key, spec in list(actions.items()):
+                try:
+                    k = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if k in images or not isinstance(spec, dict) or spec.get("type") != "launch" or spec.get("noIcon"):
+                    continue
+                path = str(spec.get("path") or "")
+                if not path or not os.path.isfile(path):
+                    continue
+                icon = self._persist_program_icon(path)
+                if not icon:
+                    continue
+                data = self._load_image_source(icon)
+                if data:
+                    images[k] = data
+                    changed = True
+        return changed
 
     def bind_program(self, key: int, path: str) -> dict:
         """把程序 / 快捷方式绑到按键上，并尽量用它的图标当按键画面。"""
@@ -1183,7 +1273,7 @@ class MediaMixin:
             return {"ok": False, "error": "找不到这个文件"}
         if not self.set_key_action(key, {"type": "launch", "path": p}):
             return {"ok": False, "error": "绑定失败"}
-        icon = self.program_icon(p)
+        icon = self._persist_program_icon(p)
         if icon:
             self.set_key_image(key, icon)
         self._save_config()
