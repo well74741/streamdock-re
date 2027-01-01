@@ -1,8 +1,0 @@
-{
-  "Description": "Wpisz skonfigurowany tekst", 
-  "Name": "Tekst", 
-  "com.hotspot.streamdock.system.text": {
-    "Name": "Tekst", 
-    "Tooltip": "Wpisz skonfigurowany tekst"
-  }
-}

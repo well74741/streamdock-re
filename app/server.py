@@ -29,9 +29,6 @@ import webbrowser
 import winreg
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from PIL import Image
-import official
-from pluginhost import PluginHost
 from wssdk import DeviceWS
 
 import core
@@ -39,20 +36,15 @@ from core import (  # noqa: F401
     APP_DIR,
     AUTOBLANK_MAX,
     AUTOBLANK_MIN,
-    CUSTOM_PLUGIN_DIR,
-    CUSTOM_PREFIX,
     DATA_DIR,
     DEFAULT_LIGHTING,
     EDITION,
     FROZEN,
     HERE,
-    ICON_DIR,
     IMAGE_EXTS,
     KEY_COUNT,
     LED_COUNT,
     MAX_UPLOAD_BYTES,
-    MIRROR_DIR,
-    PLUGIN_DATA,
     ROOT,
     STANDBY_MAX,
     STANDBY_MIN,
@@ -63,7 +55,6 @@ from core import (  # noqa: F401
     UPLOAD_DIR,
     WALLPAPER,
     WS_SDK_EXE,
-    _STILL_CACHE,
     asset_path,
     log,
     pick_path,
@@ -74,8 +65,6 @@ from app_render import RenderMixin
 from app_pages import PagesMixin
 from app_media import MediaMixin
 from app_scenes import ScenesMixin
-from app_catalog import CatalogMixin
-from app_plugins import PluginsMixin
 from app_lighting import LightingMixin
 from app_effects import EffectsMixin, MAX_EFFECT_BODY, effect_asset
 from app_effect_scenes import EffectScenesMixin
@@ -83,21 +72,13 @@ from app_scene_keys import SceneKeysMixin
 from version import VERSION
 
 
-class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, PluginsMixin, LightingMixin,
+class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, LightingMixin,
           EffectsMixin, EffectScenesMixin, SceneKeysMixin):
     def __init__(self):
         self.lock = threading.RLock()
         # 可重入：保存配置时会顺带读配置写回场景
         self._save_lock = threading.RLock()
         self._gif_lock = threading.RLock()
-        # 插件运行时状态：画面 / 标题都按动作实例 context 记（不落盘）
-        self.plugin_host: PluginHost | None = None
-        self._plugins_live = False
-        self._plugin_lock = threading.RLock()
-        self.plugin_visual: dict[str, dict] = {}
-        self._plugin_visible: dict[str, tuple] = {}   # context -> (键号, 动作)
-        self._plugin_dirty: dict[int, float] = {}
-        self._raster_pending: dict[str, str] = {}     # SVG 光栅化请求 id -> context
         self.key_gestures: dict = {}                  # 当前页：键号 -> {"long": 动作, "double": 动作}
         self._press: dict[int, dict] = {}             # 长按 / 双击判定
         self._wake_swallow: set[int] = set()          # 待机时按下、只用来唤醒的键（连同它的松开一起吞掉）
@@ -107,11 +88,8 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         self._auto_return = None
         self._auto_applying = False
         self.recent_apps = deque(maxlen=12)
-        self.plugin_logs: deque = deque(maxlen=1500)  # 插件日志（给界面和 AI 智能体拉取）
-        self._plog_seq = 0
         self._gif_active: dict[int, str] = {}   # 正在由 SDK 原生播放的键 → GIF 文件
         self._gif_session = -1
-        self.official_root_cfg = ""      # config.json 里手动指定的官方软件目录
         self.clients: list[queue.Queue] = []
         self.events = deque(maxlen=40)
         self.device = DeviceWS(self._on_input, exe=WS_SDK_EXE)
@@ -122,21 +100,9 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         }
         self._ripples: list = []          # 涟漪灯效：[(按键, 开始时间)]
         self._save_timer = None
-        # 相册：整屏铺图片，可幻灯片播放
-        self.album_items: list[str] = []          # UPLOAD_DIR 里的文件名
-        self.album_index = 0
-        self.album_slideshow = True
-        self.album_interval = 8
-        self.album_transition = "fade"
-        self.album_fit = "cover"
-        self.standby_source = "wallpaper"         # 待机时显示：wallpaper 壁纸 / album 相册幻灯片
-        self._album_last = 0.0
+        self.standby_source = "wallpaper"         # 待机时显示壁纸
         self._init_media_render_state()
         self._init_effects()
-        # 相册场景（可以有多个）：播放时用场景自己的图片和设置，待机相册不受影响
-        self.album_scene_name = ""                # 正在播放的相册场景名（空 = 没在放相册场景）
-        self._album_scene: dict = {}               # {"items": [...], "index": 0, "slideshow": …, …}
-        self._album_return = None                  # 进相册前的场景名，退出时回到这里
         # 场景 / 页切换计数：界面用它判断要不要重拉按键预览（同名图片文件在不同场景里也要换）
         self.scene_rev = 0
         self.screen_brightness = 100
@@ -195,19 +161,14 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         self._calib_until = 0.0
         self._identify = None
         self._pushing = False
-        self._migrate_official_plugins()
         self._seed_presets()
-        self._upgrade_effect_templates()
         self._load_config()
         self.device.image_rotation = self.rotation
         # 程序键的图标存进上传目录；旧配置里丢了的（只记着缓存文件名）按程序路径补回来
         if self._restore_program_icons():
             self._save_config()
-        if self._convert_builtin_plugins():
-            self._save_config()
         self._bind_page()
         self._ensure_custom_snapshot()
-        self._library_seed_existing()
         for page in self.pages:
             for k, name in ((16, "上一页"), (17, "主页"), (18, "下一页")):
                 page["actions"].setdefault(k, {"type": "nav", "name": name})
@@ -219,7 +180,6 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         self._anim_pushes = 0            # 诊断：主机侧推的动图张数（和灯带抢同一条通道）
         self._gif_retry_at = 0.0         # 上一次尝试恢复「SDK 原生播放动图」的时间
         self._last_push = 0.0
-        self.official_running = self._detect_official()
         self.device.connect()
         if self.device.connected and not self.quiet and not self.yielded:
             self.device.set_screen_brightness(self.screen_brightness)
@@ -231,15 +191,10 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         start_loop(self._watch_loop, "设备监视")
         start_loop(self._keepalive_loop, "保活")
         start_loop(self._standby_loop, "待机")
-        start_loop(self._album_loop, "相册幻灯片")
         start_loop(self._diag_loop, "诊断")
         start_loop(self._cache_sweep_loop, "缓存清扫")
-        start_loop(self._official_loop, "官方软件检测")
-        threading.Thread(target=self._auto_sync_official, daemon=True).start()
         threading.Thread(target=self._warm_gif_cache, daemon=True).start()
-        threading.Thread(target=self.index_official_sources, daemon=True).start()
         start_loop(self._app_watch_loop, "前台程序监视")
-        threading.Thread(target=self._auto_mirror_icons, daemon=True).start()
 
     # -- 热插拔 ------------------------------------------------------------ #
     def _watch_loop(self) -> None:
@@ -370,121 +325,7 @@ class App(RenderMixin, PagesMixin, MediaMixin, ScenesMixin, CatalogMixin, Plugin
         except Exception:  # noqa: BLE001
             return ""
 
-    def start_plugins(self) -> None:
-        """HTTP 服务起来之后再启动插件宿主（网页插件要从本服务加载）。"""
-        try:
-            os.makedirs(PLUGIN_DATA, exist_ok=True)
-            self.plugin_host = PluginHost(
-                install_root=core.SD_ROOT, data_dir=PLUGIN_DATA, http_port_fn=lambda: PLUGIN_PORT, log=self._host_log,
-                on_plugin_message=self._on_plugin_msg, on_pi_message=self._on_pi_msg,
-                on_plugin_ready=self._on_plugin_ready, on_host_message=self._on_host_msg)
-            plugins = {}
-            for uid, p in self._catalog()["plugins"].items():
-                man = official._plugin_manifest(p["folder"])
-                if man:
-                    plugins[uid] = {"folder": p["folder"], "manifest": man}
-            self.plugin_host.register_plugins(plugins)
-            self.plugin_host.fallback_node = os.path.join(MIRROR_DIR, "node", "node20.exe")
-            serial = (self.device.info or {}).get("serial") or "M18"
-            self.plugin_host.set_device(f"M18-{serial}")
-        except Exception as exc:  # noqa: BLE001
-            log(f"插件宿主启动失败：{exc}")
-            self.plugin_host = None
-            return
-        self._plugins_live = True
-        start_loop(self._plugin_flush_loop, "插件画面")
-        self._plugin_sync()
-
-    def _custom_http(self, uid: str, payload: dict) -> None:
-        """M18.http：由控制台代发网络请求（插件页在 127.0.0.1 下，直接 fetch 常被跨域拦截）。"""
-        rid = payload.get("id")
-        url = str(payload.get("url") or "")
-        result = {"id": rid, "status": 0, "body": "", "headers": {}, "error": ""}
-        target = urllib.parse.urlparse(url)
-        local_ports = {PORT, PLUGIN_PORT, getattr(getattr(self.plugin_host, "server", None), "port", 0)}
-        if not url.lower().startswith(("http://", "https://")):
-            result["error"] = "只支持 http / https 地址"
-        elif (target.hostname or "").lower() in ("127.0.0.1", "localhost", "::1", "0.0.0.0") and \
-                (target.port or (443 if target.scheme == "https" else 80)) in local_ports:
-            result["error"] = "不允许请求控制台自己的接口"
-        else:
-            body = payload.get("body")
-            data = body.encode("utf-8") if isinstance(body, str) else None
-            headers = {str(k): str(v) for k, v in (payload.get("headers") or {}).items()}
-            headers.setdefault("User-Agent", "M18Console/1.0")
-            req = urllib.request.Request(url, data=data, method=str(payload.get("method") or "GET").upper(),
-                                         headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    raw = resp.read(2 * 1024 * 1024)
-                    result.update(status=resp.status, headers=dict(resp.headers.items()))
-            except urllib.error.HTTPError as exc:
-                raw = exc.read(2 * 1024 * 1024)
-                result.update(status=exc.code, headers=dict(exc.headers.items()))
-            except Exception as exc:  # noqa: BLE001
-                raw = b""
-                result["error"] = str(exc)
-            charset = "utf-8"
-            ctype = result["headers"].get("Content-Type", "")
-            if "charset=" in ctype:
-                charset = ctype.split("charset=", 1)[1].split(";")[0].strip() or "utf-8"
-            try:
-                result["body"] = raw.decode(charset, "replace") if raw else ""
-            except LookupError:
-                result["body"] = raw.decode("utf-8", "replace")
-        self._plog(uid, f"M18.http {url[:120]} → {result['status'] or result['error']}",
-                   "error" if result["error"] or result["status"] >= 400 else "info")
-        if self.plugin_host:
-            self.plugin_host.send(uid, {"event": "m18.httpResult", "payload": result})
-
-    def agent_config(self) -> dict:
-        """接入 AI 智能体（Codex / DeepSeek Harness / Claude / Cursor…）的 MCP 配置。"""
-        if FROZEN:
-            cmd, args = os.path.join(APP_DIR, "mcp", "m18-mcp.exe"), []
-        else:
-            py = sys.executable
-            if py.lower().endswith("pythonw.exe") and os.path.isfile(py[:-5] + ".exe"):
-                py = py[:-5] + ".exe"      # MCP 走标准输入输出，要用带控制台的 python.exe
-            cmd, args = py, [os.path.join(HERE, "mcp_server.py")]
-        toml_args = ", ".join(json.dumps(a) for a in args)
-        guide = os.path.join(APP_DIR if FROZEN else ROOT, "AGENTS.md")
-        return {
-            "ok": True, "command": cmd, "args": args, "url": f"http://127.0.0.1:{PORT}/",
-            "mcpJson": json.dumps({"mcpServers": {"m18-console": {"command": cmd, "args": args}}},
-                                  ensure_ascii=False, indent=2),
-            "codexToml": f"[mcp_servers.m18-console]\ncommand = {json.dumps(cmd)}\nargs = [{toml_args}]\n"
-                         "startup_timeout_sec = 30\ntool_timeout_sec = 120\n",
-            "guide": guide if os.path.isfile(guide) else "",
-            "dataDir": DATA_DIR, "customPluginDir": CUSTOM_PLUGIN_DIR,
-        }
-
-    def plugin_pi(self, key: int) -> dict:
-        """打开插件设置页需要的参数（界面用 iframe 加载）。"""
-        spec = self.key_actions.get(key)
-        if not (isinstance(spec, dict) and spec.get("type") == "plugin") or not self.plugin_host:
-            return {"ok": False}
-        folder, act = self._plugin_manifest_action(spec)
-        man = official._plugin_manifest(folder) if folder else {}
-        pi_path = act.get("PropertyInspectorPath") or (man or {}).get("PropertyInspectorPath")
-        if not pi_path:
-            return {"ok": False, "error": "这个插件动作没有设置页"}
-        uid = spec["plugin"]
-        self.plugin_host.ensure_running(uid)
-        action_info = {"action": spec.get("action"), "context": spec.get("context"),
-                       "device": self._device_id(), "payload": self._plugin_payload(key, spec)}
-        self._plugin_event("propertyInspectorDidAppear", key, spec, payload={})
-        return {"ok": True, "url": f"/plugins/{uid}/{pi_path.replace(os.sep, '/')}",
-                "frame": f"http://127.0.0.1:{PLUGIN_PORT}/pi-frame.html",
-                "port": self.plugin_host.server.port, "uuid": spec.get("context"),
-                "info": self.plugin_host.info_json(uid), "actionInfo": json.dumps(action_info, ensure_ascii=False),
-                "name": spec.get("name") or ""}
-
-
-
-APP: App | None = None
-TRAY = None          # 系统托盘图标（见 tray.py），关掉界面窗口后靠它重新打开
-PORT = 8642
-SHUTTING_DOWN = False   # 正在退出：新实例探测到这个标记就别再当成「已有实例在运行」
+SHUTTING_DOWN = False   # 退出时先置 True，1 秒内新启动的实例就不会误判成「已有实例」
 
 
 def _shutdown() -> None:
@@ -510,8 +351,6 @@ def _shutdown() -> None:
             TRAY.stop()
         if APP is not None:
             APP.close_effects()
-            if APP.plugin_host:
-                APP.plugin_host.stop_all()   # 插件子进程 / 后台浏览器一起收掉
             APP._gif_stop_all()          # SDK 进程不一定随我们退出，别让它继续播旧动图
             APP.device.disconnect()
             # 顺手收掉 SDK 进程：留着它成为孤儿进程，下次启动会连到一个「假死」的会话
@@ -640,74 +479,6 @@ class Handler(BaseHTTPRequestHandler):
                         "dataDir": DATA_DIR, "pid": os.getpid(), "version": VERSION, "shuttingDown": SHUTTING_DOWN})
         elif path == "/api/events":
             self._sse()
-        elif path.startswith("/api/album/raw/"):
-            # 相册原图直通：浏览器自己会播 GIF，界面里的缩略图 / 预览和 Dock 保持一致
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            scene = (q.get("scene") or [""])[0]
-            try:
-                idx = int(path.rsplit("/", 1)[1])
-            except ValueError:
-                idx = -1
-            fp = APP._album_path_for(scene, idx) if idx >= 0 else None
-            if not fp or os.path.splitext(fp)[1].lower() not in IMAGE_EXTS:
-                self.send_error(404)
-                return
-            self._image_file(fp)
-        elif path.startswith("/api/album/raw/"):
-            # 相册原图直通：浏览器自己会播 GIF，界面里的缩略图 / 预览和 Dock 保持一致
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            scene = (q.get("scene") or [""])[0]
-            try:
-                idx = int(path.rsplit("/", 1)[1])
-            except ValueError:
-                idx = -1
-            fp = APP._album_path_for(scene, idx) if idx >= 0 else None
-            if not fp or os.path.splitext(fp)[1].lower() not in IMAGE_EXTS:
-                self.send_error(404)
-                return
-            self._image_file(fp)
-        elif path == "/api/album/canvas.gif":
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            scene = (q.get("scene") or [""])[0]
-            try:
-                index = int(q["index"][0]) if "index" in q else None
-            except (ValueError, IndexError):
-                self.send_error(400)
-                return
-            data = APP.album_canvas_gif(scene, index)
-            if not data:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/gif")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-        elif path in ("/api/album/tiles.png", "/api/album/preview.jpg") or (
-                path.startswith("/api/album/thumb/") and path.endswith(".jpg")):
-            # 相册场景的图片走 ?scene=场景名；不传就是「待机画面」里那本相册
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            scene = (q.get("scene") or [""])[0]
-            if path.endswith("tiles.png"):
-                data, ctype = APP.album_tiles_png(scene), "image/png"
-            elif path.endswith("preview.jpg"):
-                data, ctype = APP.album_preview_jpg(scene), "image/jpeg"
-            else:
-                try:
-                    data = APP.album_thumb(int(path.rsplit("/", 1)[1][:-4]), scene)
-                except ValueError:
-                    data = None
-                ctype = "image/jpeg"
-            if not data:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "max-age=600" if "/thumb/" in path else "no-store")
-            self.end_headers()
-            self.wfile.write(data)
         elif path == "/api/wallpaper/canvas.png":
             data = APP.canvas_png()
             if data is None:
@@ -719,34 +490,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
-        elif path == "/api/iconcrop/src":
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            got = APP.crop_src((q.get("token") or [""])[0])
-            if not got:
-                self.send_error(404)
-                return
-            data, ctype = got
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-        elif path == "/api/iconcrop/tile":
-            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
-            got = APP.crop_tile((q.get("token") or [""])[0], (q.get("n") or [""])[0])
-            if not got:
-                self.send_error(404)
-                return
-            data, ctype = got
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-        elif path == "/api/iconpacks":
-            self._json({"ok": True, "packs": APP.icon_packs()})
         elif path == "/api/perf":
             # 灯效诊断：看看引擎是不是被卡住 / 写灯带是不是变慢
             p = APP._perf or {}
@@ -768,32 +511,6 @@ class Handler(BaseHTTPRequestHandler):
                 "gapMs": {"p50": q(gaps, .5), "p95": q(gaps, .95), "max": round(gaps[-1], 1) if gaps else 0.0},
                 "sendMs": {"p50": q(sends, .5), "p95": q(sends, .95), "max": round(sends[-1], 1) if sends else 0.0},
             })
-        elif path == "/api/plugins":
-            self._json({"ok": True, "plugins": APP.plugin_catalog()})
-        elif path.startswith("/api/iconpack/"):
-            parts = path.split("/", 4)
-            fp = APP.icon_pack_file(urllib.parse.unquote(parts[3]), urllib.parse.unquote(parts[4])) \
-                if len(parts) == 5 else None
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            self._image_file(fp, still=bool(query.get("still")))
-        elif path == "/api/library":
-            self._json({"ok": True, "items": APP.library_items()})
-        elif path.startswith("/api/library/thumb/"):
-            # 相册缩略图：/api/library/thumb/文件名
-            safe = urllib.parse.unquote(path[len("/api/library/thumb/"):])
-            fp = APP.library_thumb(safe)
-            if not fp:
-                self.send_error(404)
-                return
-            self._image_file(fp)
-        elif path.startswith("/api/library/"):
-            # 图标库「相册」里的图片：/api/library/文件名
-            safe = urllib.parse.unquote(path[len("/api/library/"):])
-            fp = APP.library_path(safe)
-            if not fp:
-                self.send_error(404)
-                return
-            self._image_file(fp)
         elif path == "/api/asset":
             # 用户数据目录里的图片（上传的图 / 相册里的图），给「还没保存的预览」用
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -810,32 +527,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._image_file(fp)
-        elif path.startswith("/api/plugin-icon/"):
-            parts = path.split("/")
-            try:
-                fp = APP.plugin_icon_path(urllib.parse.unquote(parts[3]), int(parts[4]))
-            except (IndexError, ValueError):
-                fp = None
-            self._image_file(fp)
-        elif path.startswith("/api/icons/"):
-            safe = os.path.basename(path[len("/api/icons/"):])
-            fp = os.path.join(ICON_DIR, safe)
-            if not safe or not os.path.isfile(fp):
-                self.send_error(404)
-                return
-            ext = os.path.splitext(fp)[1].lower()
-            ctype = {
-                ".png": "image/png", ".gif": "image/gif", ".jpg": "image/jpeg",
-                ".jpeg": "image/jpeg", ".webp": "image/webp",
-            }.get(ext, "application/octet-stream")
-            with open(fp, "rb") as fh:
-                data = fh.read()
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "max-age=86400")
-            self.end_headers()
-            self.wfile.write(data)
         elif path.startswith("/api/key/") and path.endswith("/raw"):
             try:
                 key = int(path.split("/")[3])
@@ -856,14 +547,6 @@ class Handler(BaseHTTPRequestHandler):
                 data = fh.read()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-        elif path == "/api/keys/sheet.png":
-            data = APP.keys_sheet_png()
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -900,29 +583,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
-        elif path == "/api/effect/preview.jpg":
-            data = APP.effect_preview()
-            if not data:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-        elif path.startswith("/api/effects/thumb/"):
-            # 灯效库缩略图（运行约 2.5 秒后自动截的整板预览）
-            data = APP.effect_thumb(urllib.parse.unquote(path[len("/api/effects/thumb/"):]))
-            if not data:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
         elif path in ("/", "/index.html"):
             self._static("index.html")
         else:
@@ -936,56 +596,6 @@ class Handler(BaseHTTPRequestHandler):
         # 息屏状态下，任何控制台操作都先把屏幕点亮（睡眠接口本身除外）
         if APP.screen_off and path not in ("/api/device/sleep", "/api/quit", "/api/state", "/api/effects", "/api/effects/input"):
             APP.wake_from_console(path)
-        if path == "/api/effects":
-            action = str(body.get("action") or "list")
-            name = str(body.get("name") or "")
-            scene = str(body.get("scene") or "")
-            # 灯效库（左侧「灯效」分类）
-            if action == "get":
-                result = APP.get_effect(name)
-            elif action == "save":
-                result = APP.save_effect(name, body.get("code"), str(body.get("description") or ""),
-                                         str(body.get("original") or ""))
-            elif action == "create":
-                result = APP.create_effect(name)
-            elif action == "delete":
-                result = APP.delete_effect(name)
-            elif action == "reorder":
-                result = APP.reorder_effects(body.get("names") if isinstance(body.get("names"), list) else [])
-            elif action == "run":
-                result = APP.run_effect(name)          # 试运行，不改任何场景
-            elif action == "template":
-                result = {"ok": True, "code": APP.default_effect_code(), "description": "科幻音频打击垫"}
-            # 灯效场景的页（页面编辑区）
-            elif action == "scene":
-                result = APP.get_effect_scene(scene)
-            elif action in ("pageAdd", "pageRemove", "pageMove", "pageGoto"):
-                op = {"pageAdd": "add", "pageRemove": "remove", "pageMove": "move", "pageGoto": "goto"}[action]
-                kw = {k: body[k] for k in ("name", "index", "from", "to") if k in body}
-                result = APP.effect_scene_edit(scene, op, **kw)
-            # 运行状态 / 文档
-            elif action == "stop":
-                result = APP.stop_effect_scene()
-            elif action == "status":
-                result = {"ok": True, **APP.effect_state()}
-            elif action == "guide":
-                result = {"ok": True, "guide": APP.effect_guide()}
-            elif action == "revealGuide":
-                result = APP.reveal_effect_guide()
-            elif action == "logs":
-                result = {"ok": True, "items": APP.effect_logs(int(body.get("since") or 0), int(body.get("limit") or 50))}
-            else:
-                result = {"ok": True, "items": APP.list_effects()}
-            self._json(result)
-        elif path == "/api/effects/input":
-            key = body.get("key")
-            down = body.get("down")
-            ok = isinstance(key, int) and not isinstance(key, bool) and 1 <= key <= 18 and isinstance(down, bool)
-            if ok and not APP.input_muted and not APP.screen_off:
-                ok = APP.effect_input(key, down)
-            else:
-                ok = False
-            self._json({"ok": bool(ok)})
         elif path == "/api/lighting":
             APP.set_lighting(body)
             self._json(APP.snapshot())
@@ -1006,7 +616,6 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(1.0)
                 try:
                     if APP.device.connect():
-                        APP.official_running = App._detect_official()
                         APP._restore_all()
                 except Exception as exc:  # noqa: BLE001
                     log(f"重新连接失败：{exc}")
@@ -1049,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "value": APP.input_muted})
         elif path == "/api/activity":
             APP._last_activity = time.time()
-            if body.get("wake") and APP.in_standby and not APP.album_active():
+            if body.get("wake") and APP.in_standby:
                 threading.Thread(target=APP.apply_keys, daemon=True).start()
             self._json({"ok": True})
         elif path == "/api/page/delete":
@@ -1069,15 +678,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config/import":
             self._json({"ok": APP.import_config(body.get("config") or {})})
         elif path == "/api/scenes":
-            if body.get("syncOfficial"):
-                if not APP.official_ready():
-                    self._json({"ok": False, "items": APP.list_scenes(),
-                                "reason": "没有检测到官方 Stream Dock 驱动，场景同步不了；"
-                                          "自带的「相册1」「音乐控制台」和内置插件照常可用。"})
-                else:
-                    result = APP.sync_official_scenes()
-                    self._json({"ok": True, **result, "items": APP.list_scenes()})
-            elif "apps" in body and body.get("link"):
+            if "apps" in body and body.get("link"):
                 apps = body.get("apps")
                 if isinstance(apps, str):
                     apps = [a for a in apps.replace("，", ",").split(",")]
@@ -1126,77 +727,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": APP.paste_key(int(body.get("key", 0)))})
         elif path == "/api/key/clear-all":
             self._json({"ok": APP.clear_key_all(int(body.get("key", 0)))})
-        elif path == "/api/icons":
-            self._json({"ok": True, "items": APP.list_icons()})
-        elif path == "/api/iconpacks/delete":
-            pack = str(body.get("pack") or "")
-            fname = str(body.get("file") or "")
-            ok, msg = APP.delete_icon(pack, fname) if fname else APP.delete_icon_pack(pack)
-            self._json({"ok": ok, "message": msg, "packs": APP.icon_packs()})
-        elif path == "/api/iconpacks/reveal":
-            self._json({"ok": APP.reveal_icon_pack(str(body.get("pack") or ""), str(body.get("file") or ""))})
-        elif path == "/api/iconcrop/preview":
-            self._json(APP.crop_preview(str(body.get("file") or ""),
-                                        str(body.get("fit") or "cover"),
-                                        core.KEY_GAP,
-                                        str(body.get("name") or "")))
-        elif path == "/api/iconcrop/save":
-            r = APP.crop_save(str(body.get("token") or ""), str(body.get("name") or ""))
-            if r.get("ok"):
-                r["packs"] = APP.icon_packs(True)
-            self._json(r)
-        elif path == "/api/iconcrop/cancel":
-            self._json({"ok": APP.crop_cancel(str(body.get("token") or ""))})
-        elif path == "/api/plugins/delete":
-            ok, msg = APP.delete_plugin(str(body.get("plugin") or ""))
-            self._json({"ok": ok, "message": msg, "plugins": APP.plugin_catalog()})
-        elif path == "/api/plugins/delete-action":
-            ok, msg = APP.delete_plugin_action(str(body.get("plugin") or ""), str(body.get("uuid") or ""))
-            self._json({"ok": ok, "message": msg, "plugins": APP.plugin_catalog()})
-        elif path == "/api/plugins/reveal":
-            p = APP._catalog()["plugins"].get(str(body.get("plugin") or ""))
-            self._json({"ok": bool(p) and APP.reveal_in_explorer(p["folder"])})
-        elif path == "/api/official/sync":
-            # scenes / icons / plugins 三个开关，缺省都按「要」处理，保持老调用兼容
-            if not APP.official_ready():
-                self._json({"ok": False, "items": APP.list_scenes(),
-                            "reason": "没有检测到官方 Stream Dock 驱动：这台电脑没装，或者装在了别的位置。"
-                                      "控制台自带的图标包和 28 个内置插件不受影响，不用同步也能用。"})
-            else:
-                self._json({"ok": True, **APP.sync_official(
-                    str(body.get("mode") or "new"),
-                    bool(body.get("plugins", False)),
-                    bool(body.get("scenes", True)),
-                    bool(body.get("icons", True)),
-                ), "items": APP.list_scenes()})
         elif path == "/api/apps/recent":
             self._json({"ok": True, "items": list(APP.recent_apps)})
-        elif path == "/api/custom-plugins":
-            self._json({"ok": True, "items": APP.list_custom_plugins()})
-        elif path == "/api/custom-plugins/save":
-            self._json(APP.save_custom_plugin(body))
-        elif path == "/api/custom-plugins/delete":
-            self._json({"ok": APP.delete_custom_plugin(str(body.get("id") or ""))})
-        elif path == "/api/custom-plugins/reveal":
-            pid = str(body.get("id") or "")
-            folder = APP._custom_folder(pid) if pid.startswith(CUSTOM_PREFIX) else ""
-            self._json({"ok": bool(folder) and APP.reveal_in_explorer(os.path.join(folder, "manifest.json"))})
-        elif path == "/api/key/simulate":
-            self._json({"ok": APP.simulate_press(int(body.get("key", 0)), str(body.get("gesture") or "press"))})
-        elif path == "/api/plugins/logs":
-            self._json({"ok": True, "items": APP.plugin_log_items(str(body.get("plugin") or ""),
-                                                                  int(body.get("since") or 0),
-                                                                  int(body.get("limit") or 200))})
-        elif path == "/api/agent/config":
-            self._json(APP.agent_config())
-        elif path == "/api/key/plugin":
-            self._json(APP.bind_plugin_action(int(body.get("key", 0)), str(body.get("plugin") or ""),
-                                              int(body.get("index", -1))))
-        elif path == "/api/plugin/pi":
-            self._json(APP.plugin_pi(int(body.get("key", 0))))
-        elif path == "/api/plugin/pi-closed":
-            APP.plugin_pi_closed(int(body.get("key", 0)))
-            self._json({"ok": True})
         elif path == "/api/key/image-info":
             self._json(APP.key_image_info(int(body.get("key", 0))))
         elif path == "/api/key/reveal":
@@ -1240,9 +772,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": APP.set_key_preview(int(body.get("key", 0)), str(body["src"]))})
             else:
                 self._json({"ok": APP.clear_key_preview(int(body.get("key", 0)))})
-        elif path == "/api/key/icon":
-            self._json({"ok": APP.set_key_icon(int(body.get("key", 0)),
-                                               str(body.get("name") or ""))})
         elif path == "/api/config/backups":
             self._json({"ok": True, "items": APP.list_config_backups()})
         elif path == "/api/config/restore":
@@ -1250,10 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/standby-brightness":
             APP.standby_brightness = max(0, min(100, int(body.get("value", 60))))
             APP._save_config()
-            if APP.album_active():
-                ok = APP._push_album()
-            else:
-                ok = APP.apply_standby() if APP.device.connected else True
+            ok = APP.apply_standby() if APP.device.connected else True
             self._json({"ok": bool(ok), "value": APP.standby_brightness})
         elif path == "/api/standby":
             APP.standby_sec = max(STANDBY_MIN, min(STANDBY_MAX, int(body.get("sec", 300))))
@@ -1348,9 +874,7 @@ class Handler(BaseHTTPRequestHandler):
                 APP.wallpaper_oy = int(body["oy"])
             APP._save_config()
             # 只在待机画面上生效时才重画设备，否则仅更新预览
-            if APP.album_active():
-                ok = APP._push_album()
-            elif APP.preview_mode == "calibration":
+            if APP.preview_mode == "calibration":
                 ok = APP.apply_calibration()
             else:
                 ok = APP.apply_standby()
@@ -1440,135 +964,26 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/lighting/reset":
             APP.reset_lighting()
             self._json(APP.snapshot())
-        elif path == "/api/album":
-            self._json(APP.album_state(scene=str(body.get("scene") or "")))
-        elif path == "/api/album/add":
-            sc = str(body.get("scene") or "")
-            self._json({"ok": APP.album_add([str(f) for f in (body.get("files") or [])], sc),
-                        **APP.album_state(scene=sc)})
-        elif path == "/api/album/remove":
-            sc = str(body.get("scene") or "")
-            self._json({"ok": APP.album_remove(int(body.get("index", -1)), sc),
-                        **APP.album_state(scene=sc)})
-        elif path == "/api/album/move":
-            sc = str(body.get("scene") or "")
-            self._json({"ok": APP.album_move(int(body.get("from", -1)), int(body.get("to", -1)), sc),
-                        **APP.album_state(scene=sc)})
-        elif path == "/api/album/settings":
-            sc = str(body.get("scene") or "")
-            APP.album_settings(body, sc)
-            self._json(APP.album_state(scene=sc))
-        elif path == "/api/album/reveal":
-            sc = str(body.get("scene") or "")
-            fp = APP._album_path_for(sc, int(body.get("index", -1)))
-            ok = False
-            if fp:
-                try:
-                    subprocess.Popen(["explorer", f"/select,{os.path.normpath(fp)}"])
-                    ok = True
-                    log(f"打开图片位置：{fp}")
-                except Exception as exc:  # noqa: BLE001
-                    log(f"打开图片位置失败：{exc}")
-            self._json({"ok": ok, "path": fp or ""})
-        elif path == "/api/library/collect":
-            # 拖系统文件到侧栏「相册」：dataUrl 直接落成文件再收进去（保留原文件名）
-            saved = []
-            inbox = os.path.join(DATA_DIR, "cache", "collect")
-            os.makedirs(inbox, exist_ok=True)
-            for f in (body.get("files") or [])[:200]:
-                try:
-                    name = os.path.basename(str(f.get("name") or "image.png"))
-                    data = str(f.get("dataUrl") or "")
-                    if "," not in data:
-                        continue
-                    raw = base64.b64decode(data.split(",", 1)[1])
-                except Exception:  # noqa: BLE001
-                    continue
-                if len(raw) > MAX_UPLOAD_BYTES:
-                    continue
-                # 保留原文件名：收进相册时重名自动加序号、同一张文件名+大小相同就不重复收
-                safe_name = "".join(ch for ch in name if ch not in '\/:*?"<>|').strip() or "image.png"
-                dst = os.path.join(inbox, safe_name)
-                i = 2
-                stem, ext = os.path.splitext(safe_name)
-                while os.path.exists(dst):
-                    dst = os.path.join(inbox, f"{stem} ({i}){ext}")
-                    i += 1
-                try:
-                    with open(dst, "wb") as fh:
-                        fh.write(raw)
-                except OSError:
-                    continue
-                saved.append(dst)
-            n = APP.library_collect(saved)
-            shutil.rmtree(inbox, ignore_errors=True)
-            self._json({"ok": True, "added": n, "items": APP.library_items()})
-        elif path == "/api/library/add":
-            self._json(APP.library_add(body.get("files") or []))
-        elif path == "/api/library/remove":
-            ok = APP.library_remove(str(body.get("name") or ""))
-            self._json({"ok": ok, "items": APP.library_items()})
-        elif path == "/api/library/reveal":
-            fp = APP.library_path(str(body.get("name") or ""))
-            ok = False
-            if fp:
-                try:
-                    subprocess.Popen(["explorer", f"/select,{os.path.normpath(fp)}"])
-                    ok = True
-                    log(f"打开图片位置：{fp}")
-                except Exception as exc:  # noqa: BLE001
-                    log(f"打开图片位置失败：{exc}")
-            self._json({"ok": ok, "path": fp or ""})
-        elif path == "/api/album/play":
-            idx = body.get("index")
-            self._json({"ok": APP.album_play(None if idx is None else int(idx)), **APP.album_state()})
-        elif path == "/api/album/stop":
-            threading.Thread(target=APP.album_stop, daemon=True).start()
-            self._json({"ok": True, **APP.album_state(active=False)})
-        elif path == "/api/album/goto":
-            ok = APP.album_goto(int(body.get("delta", 0)), body.get("index"))
-            self._json({"ok": ok, **APP.album_state()})
         elif path == "/api/quit":
             self._json({"ok": True})
             threading.Thread(target=_shutdown, daemon=True).start()
         else:
             self._json({"error": "not found"}, 404)
 
-    def _image_file(self, fp: str | None, still: bool = False) -> None:
-        """官方图标 / 插件图：按内容判断类型；.mbg 解密成 GIF。
-        still=True 时只取动图的第一帧（图标库里的缩略图用，省得同时放十几个动图）。
-        结果按「文件 + 修改时间」缓存，免得每次开图标库都重新解码一遍（解码会占 GIL，拖慢灯效）。"""
-        img = official.read_image(fp) if fp else None
-        if not img:
+    def _image_file(self, fp: str | None) -> None:
+        """按键图 / 壁纸图：按扩展名给类型，直接发文件内容。"""
+        if not fp or not os.path.isfile(fp):
             self.send_error(404)
             return
-        ext, data = img
-        if still and ext in (".gif", ".webp"):
-            cache_key = None
-            if fp:
-                try:
-                    cache_key = (fp, os.path.getmtime(fp))
-                    hit = _STILL_CACHE.get(cache_key)
-                    if hit:
-                        ext, data = ".png", hit
-                        cache_key = None     # 命中，不再回写
-                except OSError:
-                    cache_key = None
-            if cache_key is not None:
-                try:
-                    with Image.open(io.BytesIO(data)) as im:
-                        im.seek(0)
-                        buf = io.BytesIO()
-                        im.convert("RGB").save(buf, "PNG")
-                    png = buf.getvalue()
-                    if len(_STILL_CACHE) > 600:
-                        _STILL_CACHE.clear()
-                    _STILL_CACHE[cache_key] = png
-                    ext, data = ".png", png
-                except Exception:  # noqa: BLE001
-                    pass
+        ext = os.path.splitext(fp)[1].lower()
+        try:
+            with open(fp, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            self.send_error(404)
+            return
         ctype = {".png": "image/png", ".gif": "image/gif", ".jpg": "image/jpeg",
-                 ".webp": "image/webp", ".bmp": "image/bmp"}.get(ext, "application/octet-stream")
+                 ".jpeg": "image/jpeg", ".webp": "image/webp", ".bmp": "image/bmp"}.get(ext, "application/octet-stream")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -1578,7 +993,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- 静态文件 ---------------------------------------------------------- #
     def _static(self, name: str):
-        if os.path.basename(name) in ("plugin-host.html", "pi-frame.html", "effect-host.html", "effect-worker.js", "effect-runtime.js"):
+        if os.path.basename(name) in ("effect-host.html", "effect-clock.js", "effect-worker.js", "effect-runtime.js"):
             self.send_error(404)
             return
         safe = os.path.normpath(os.path.join(UI_DIR, name))
@@ -1712,7 +1127,6 @@ def _cleanup_edge_policy() -> None:
 # 和控制台不是同一个端口 = 不同源：第三方插件网页调不了控制台的接口（浏览器同源策略 + 控制台的
 # Origin / Sec-Fetch-Site 校验都会拦），也读不到控制台页面。这里也只提供插件文件，别的一概 404。
 PLUGIN_PORT = 0
-PLUGIN_UI_FILES = {"/plugin-host.html", "/pi-frame.html"}
 
 
 class PluginHandler(BaseHTTPRequestHandler):
@@ -1744,36 +1158,7 @@ class PluginHandler(BaseHTTPRequestHandler):
             else:
                 self._effect_request("GET", path)
             return
-        if path in PLUGIN_UI_FILES:
-            fp = os.path.join(UI_DIR, path.lstrip("/"))
-        elif path.startswith("/plugins/"):
-            uid, _, rel = path[len("/plugins/"):].partition("/")
-            fp = APP.plugin_file(urllib.parse.unquote(uid), rel) if APP else None
-        else:
-            fp = None
-        if not fp or not os.path.isfile(fp):
-            self.send_error(404)
-            return
-        self._serve(fp)
-
-    def _serve(self, fp: str) -> None:
-        ctype = {
-            ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
-            ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
-            ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
-            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-            ".svg": "image/svg+xml", ".webp": "image/webp", ".ico": "image/x-icon",
-            ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
-            ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
-        }.get(os.path.splitext(fp)[1].lower(), "application/octet-stream")
-        with open(fp, "rb") as fh:
-            data = fh.read()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        self.send_error(404)
 
     def _effect_request(self, method: str, path: str, body=None):
         auth = self.headers.get("Authorization") or ""
@@ -1825,10 +1210,10 @@ class PluginHandler(BaseHTTPRequestHandler):
 
 
 def start_plugin_server() -> int:
-    """在一个空闲端口上起插件专用服务；返回端口号。"""
+    """在一个空闲端口上起时钟宿主专用服务；返回端口号。"""
     srv = QuietServer(("127.0.0.1", 0), PluginHandler)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True, name="插件端口").start()
+    threading.Thread(target=srv.serve_forever, daemon=True, name="时钟宿主端口").start()
     return srv.server_address[1]
 
 
@@ -2079,7 +1464,6 @@ def main() -> int:
     APP.start_effects(f"http://127.0.0.1:{PLUGIN_PORT}")
     if APP.is_effect_scene(APP.active_scene):
         APP._restore_display()
-    threading.Timer(0.5, APP.start_plugins).start()
     server.daemon_threads = True
     log(f"控制台已启动 {url}")
     _start_tray(url)

@@ -1,8 +1,6 @@
-"""相册 / 灯效场景自己的一层按键动作（1–18 键），存在场景文件 pages[0] 里。
+"""时钟场景自己的一层按键动作（1–18 键），存在场景文件 pages[0] 里。
 
-以前相册场景切进来时把三个导航键的动作临时写进普通场景的按键字典、退出再还原；
-扩到 15 个屏幕键后这种做法容易把相册的动作存进原场景。现在改成独立的一层：
-相册 / 灯效场景运行时，输入、编辑区、MCP 读写的都是这一层，底层普通场景的按键原样不动。
+时钟场景运行时，输入、编辑区读写的都是这一层，底层普通场景的按键原样不动。
 """
 from __future__ import annotations
 
@@ -17,27 +15,18 @@ LAYER_KEYS = range(1, 19)
 
 
 class SceneKeysMixin:
-    ALBUM_NAV = {16: "上一页", 17: "主页", 18: "下一页"}
-
     # -- 默认动作 ------------------------------------------------------------ #
     @classmethod
     def _layer_defaults(cls, kind: str) -> tuple[dict, dict]:
         """(短按动作, 手势) 的默认值；只在场景第一次建立按键层时写入，用户清掉的不会再补回。"""
-        if kind == "album":
-            # 相册：屏幕键单击切下一个场景；◀ ⌂ ▶ 是上一张 / 第一张 / 下一张
-            actions = {k: dict(NEXT_SCENE) for k in range(1, 16)}
-            actions.update({k: {"type": "nav", "name": n} for k, n in cls.ALBUM_NAV.items()})
-            return actions, {}
-        # 灯效：短按、双击都留空（交给灯效互动），长按切下一个场景；◀ ▶ 长按切换灯效页
+        # 时钟场景：短按、双击留空（屏幕显示整板时钟），长按切下一个场景
         gestures = {k: {"long": dict(NEXT_SCENE)} for k in range(1, 16)}
-        gestures[16] = {"long": {"type": "nav", "name": "上一灯效页"}}
-        gestures[18] = {"long": {"type": "nav", "name": "下一灯效页"}}
         return {}, gestures
 
     # -- 读写场景文件 -------------------------------------------------------- #
     def _layer_kind(self, data) -> str:
         kind = data.get("sceneType") if isinstance(data, dict) else ""
-        return kind if kind in ("album", "effect") else ""
+        return "effect" if kind == "effect" else ""
 
     def _layer_read(self, name: str, *, ensure: bool = True) -> dict | None:
         """读场景文件里的按键层；第一次读时补上默认动作并写回（带 keyLayer 标记）。"""
@@ -96,7 +85,7 @@ class SceneKeysMixin:
             return False
 
     def _layer_write(self, name: str, key: int, spec: dict | None, gesture: str = "") -> bool:
-        """把一个键的动作 / 手势写回相册或灯效场景文件（短按进 actions，长按 / 双击进 gestures）。"""
+        """把一个键的动作 / 手势写回时钟场景文件（短按进 actions，长按 / 双击进 gestures）。"""
         path = self._scene_path(name)
         data = self._scene_file_data(path)
         if not self._layer_kind(data):
@@ -130,11 +119,9 @@ class SceneKeysMixin:
 
     # -- 运行时 -------------------------------------------------------------- #
     def _layer_scene_name(self) -> str:
-        """当前生效的相册 / 灯效场景名；普通场景、待机幻灯片返回空串。"""
+        """当前生效的时钟场景名；普通场景返回空串。"""
         if getattr(self, "effect_active", lambda: False)() and self.is_effect_scene(self.active_scene):
             return self.active_scene
-        if self.album_active() and self.album_scene_name:
-            return self.album_scene_name
         return ""
 
     def _layer(self) -> dict | None:
@@ -159,14 +146,11 @@ class SceneKeysMixin:
         return (layer["gestures"].get(key) if layer else self.key_gestures.get(key)) or {}
 
     def _layer_input(self, key: int, state: int) -> None:
-        """相册 / 灯效场景里按键执行这一层的动作（和普通场景同一套短按 / 长按 / 双击判定）。"""
+        """时钟场景里按键执行这一层的动作（和普通场景同一套短按 / 长按 / 双击判定）。"""
         act = self._key_action(key)
         g = self._key_gesture(key)
         if g.get("long") or g.get("double"):
             self._gesture(key, state, g)
-            return
-        if isinstance(act, dict) and act.get("type") == "plugin":
-            self._plugin_key(key, act, state)
             return
         if state == 1 and act:
             import threading
@@ -178,7 +162,7 @@ class SceneKeysMixin:
         if not layer or key not in LAYER_KEYS:
             return False
         if spec and spec.get("type") == "folder":
-            return False                    # 相册 / 灯效场景没有子页，不能放文件夹
+            return False                    # 时钟场景没有子页，不能放文件夹
         if not self._layer_write(layer["scene"], key, spec, gesture):
             return False
         if gesture in ("long", "double"):
@@ -199,7 +183,7 @@ class SceneKeysMixin:
         return True
 
     def _layer_snapshot(self) -> dict | None:
-        """给界面快照用：相册 / 灯效场景时按键动作取这一层。"""
+        """给界面快照用：时钟场景时按键动作取这一层。"""
         layer = self._layer()
         if not layer:
             return None

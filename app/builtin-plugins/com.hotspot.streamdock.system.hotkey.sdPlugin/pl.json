@@ -1,8 +1,0 @@
-{
-  "Description": "Przypisz przycisk do skrótu klawiszowego", 
-  "Name": "Skrót klawiszowy", 
-  "com.hotspot.streamdock.system.hotkey": {
-    "Name": "Skrót klawiszowy", 
-    "Tooltip": "Przypisz przycisk do skrótu klawiszowego"
-  }
-}

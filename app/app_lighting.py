@@ -301,7 +301,6 @@ class LightingMixin:
                 "writesPaused": self.writes_paused,
                 "quiet": self.quiet,
                 "yielded": self.yielded,
-                "iconCount": len(self.list_icons()),
                 "lightingOnly": self.lighting_only,
                 "standby": self.standby_sec,
                 "standbyBrightness": self.standby_brightness,
@@ -313,12 +312,9 @@ class LightingMixin:
                 "autostart": self.autostart,
                 "autostartOther": self.autostart_state()["other"],
                 "edition": EDITION,
-                "officialReady": self.official_ready(),
                 "dataDir": DATA_DIR,
                 "inStandby": self.in_standby,
-                "album": self.album_state(),
                 "effect": self.effect_state() if hasattr(self, "effect_state") else {"active": False},
-                "library": self.library_items(),
                 "inputStats": dict(self.device.stats),
                 "lastResponse": getattr(self.device, "last_response", None),
                 "rotation": self.rotation,
@@ -334,7 +330,7 @@ class LightingMixin:
                     "ox": self.wallpaper_ox,
                     "oy": self.wallpaper_oy,
                 },
-                # 相册 / 灯效场景：编辑区和标签看场景自己的按键层，底层普通场景的按键不变
+                # 时钟场景：编辑区和标签看场景自己的按键层，底层普通场景的按键不变
                 "keyLayer": ({"scene": layer["scene"], "kind": layer["kind"]} if layer else None),
                 "keyActions": {str(k): action_label(v) for k, v in acts.items()},
                 "keyActionTypes": {str(k): v.get("type", "launch")
@@ -352,13 +348,6 @@ class LightingMixin:
                              for gname, gv in g.items() if isinstance(gv, dict)}
                     for k, g in gests.items() if g},
                 "keyImages": {str(k): v.get("type") for k, v in self.key_overrides.items()},
-                "keyPlugin": {
-                    str(k): {"plugin": v.get("plugin"), "name": v.get("name"),
-                             "status": (self.plugin_host.status().get(v.get("plugin"), "idle")
-                                        if self.plugin_host else "unavailable"),
-                             "rev": (self.plugin_visual.get(v.get("context") or "") or {}).get("rev", 0)}
-                    for k, v in self.key_actions.items()
-                    if isinstance(v, dict) and v.get("type") == "plugin"},
                 # 图片换了文件名就变：界面据此决定要不要重新拉预览（切场景 / 翻页时同一个键会换图）
                 "keyImageRev": {str(k): os.path.basename(v.get("file") or "") or str(id(v))
                                 for k, v in self.key_overrides.items()},
@@ -366,6 +355,5 @@ class LightingMixin:
                 "sceneRev": self.scene_rev,
                 "ledCount": LED_COUNT,
                 "keyCount": KEY_COUNT,
-                "officialRunning": self.official_running,
                 "events": list(self.events)[:12],
             }

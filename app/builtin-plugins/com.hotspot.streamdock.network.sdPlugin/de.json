@@ -1,8 +1,0 @@
-{
-  "Description": "Netzwerkkommunikation", 
-  "Name": "Network", 
-  "com.hotspot.streamdock.network.udp": {
-    "Name": "UDP", 
-    "Tooltip": "UDP-Kommunikation"
-  }
-}

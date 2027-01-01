@@ -289,41 +289,6 @@ M18FX.on('frame', () => { ctx.fillStyle = ['#f00', '#0f0', '#00f'][n++ % 3]; ctx
         self.assertEqual(self.cdp.evaluate("document.body.dataset.status"), "running")
         self.assertEqual(self.app.device.calls[0][0], "clearTrackedGif")
 
-    def test_default_three_row_wave_budget_and_idle_leds(self):
-        cold_started = time.monotonic()
-        self.launch(None)
-        self.wait(lambda: self.app.effect_state()["metrics"]["frames"] >= 4)
-        baseline = dict(self.app._effect_images)
-        writes = []
-        self.app.device.hook = lambda name, args: writes.append((time.monotonic(), args[0])) if name == "image" else None
-        threads = [threading.Thread(target=target, daemon=True) for target in
-                   (self.app._effect_screen_loop, self.app._effect_led_loop)]
-        self.app._effect_threads.extend(threads)
-        for thread in threads:
-            thread.start()
-        self.wait(lambda: len(writes) >= 15)
-        cold_ms = (time.monotonic() - cold_started) * 1000
-        start = time.monotonic()
-        self.app._effect_audio.value = {"available": True, "status": "ok", "level": 0.8, "bands": [0.5] * 8}
-        threading.Event().wait(2)
-        elapsed = time.monotonic() - start
-        timing = self.cdp.evaluate("({poll:document.body.dataset.pollMs,worker:document.body.dataset.workerMs,encode:document.body.dataset.encodeMs,upload:document.body.dataset.uploadMs})")
-        print('宿主实际耗时ms：', timing)
-        changed = [(t, key) for t, key in writes if t >= start]
-        self.assertTrue(changed)
-        # v3 波形铺满三排：15 屏都随音频变化；单连接回退模式仍受 60 张/秒预算约束
-        self.assertEqual({key for _, key in changed}, set(range(1, 16)))
-        self.assertGreater(len(changed) / elapsed / 15, 2.5, "整板应接近单连接预算上限（约4次/屏/秒）")
-        self.assertLessEqual(len(changed), int(elapsed * 60) + 15)
-        self.assertTrue(all(color == [0, 0, 0] for color in self.app._effect_colors), "仅音频线不能点亮独立底灯")
-        pressed_at = time.monotonic()
-        self.app.effect_input(18, True)
-        self.wait(lambda: any(t >= pressed_at and not 6 <= key <= 10 for t, key in writes), timeout=2)
-        hot_ms = (min(t for t, key in writes if t >= pressed_at and not 6 <= key <= 10) - pressed_at) * 1000
-        self.wait(lambda: any(max(color) > 40 for color in self.app._effect_colors), timeout=2)
-        self.wait(lambda: all(color == [0, 0, 0] for color in self.app._effect_colors), timeout=3)
-        print(f"单连接回退模拟发送：{len(changed)/elapsed/15:.1f} 次/屏/秒，总图片 {len(changed)/elapsed:.1f} 张/秒；冷启动全15键 {cold_ms:.0f}ms，热按键首个扩散图 {hot_ms:.0f}ms；无设备ACK。")
-
     def test_slow_upload_preserves_one_epoch_for_all_screen_tiles(self):
         groups = []
         receive = self.app.receive_effect_frame

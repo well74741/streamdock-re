@@ -377,20 +377,11 @@ function refreshCells() {
     const pend = pendingIconOf(Number(n)) || pendingIconOf(Number(n), "press");
     cell.classList.toggle("pending-icon", !!pend);
     if (imgEl) {
-      const plug = state?.keyPlugin?.[n];
       if (pend && pend.src) {
         const pv = `pend-${pend.src}`;
         if (imgEl.dataset.v !== pv) {
           imgEl.src = pend.src;
           imgEl.dataset.v = pv;
-        }
-        imgEl.hidden = false;
-      } else if (plug && plug.rev > 0) {
-        // 插件在画这个键：显示服务端合成好的实时画面（已含标题）
-        const lv = `${n}-live-${plug.rev}`;
-        if (imgEl.dataset.v !== lv) {
-          imgEl.src = `/api/key/${n}/live.jpg?v=${plug.rev}`;
-          imgEl.dataset.v = lv;
         }
         imgEl.hidden = false;
       } else if (hasImg) {
@@ -410,8 +401,7 @@ function refreshCells() {
       }
     }
     cell.style.backgroundImage = "";
-    const live = (state?.keyPlugin?.[n]?.rev || 0) > 0;
-    cell.style.backgroundColor = hasImg || live ? "" : (st.bg || "#000");
+    cell.style.backgroundColor = hasImg ? "" : (st.bg || "#000");
     const label = $(".cell-label", cell);
     if (label) {
       label.innerHTML = splitLabel(st.text, st.size ?? 20).map(escHtml).join("<br>");
@@ -423,7 +413,7 @@ function refreshCells() {
       label.style.lineHeight = "1.15";
       label.style.padding = `${Math.max(1, (3 * px) / 64)}px`;
       label.style.alignItems = st.pos === "top" ? "flex-start" : (st.pos === "bottom" ? "flex-end" : "center");
-      label.hidden = !st.text || live;
+      label.hidden = !st.text;
     }
     const badge = $(".badge", cell);
     if (badge) badge.hidden = !hasImg;
@@ -566,13 +556,11 @@ function bindRingPainting() {
 
 /* ------------------------------------------------------------------ 选中与编辑 */
 /* 官方图标包 + 插件：直接读官方驱动目录，按包分组、展开时才加载图片 */
-let iconPacks = null;
-let pluginItems = null;
 const SIDE_STATE_KEY = "m18.sidebar.v2";
 const sideState = (() => {
   try { return JSON.parse(localStorage.getItem(SIDE_STATE_KEY) || "{}"); } catch { return {}; }
 })();
-sideState.collapsed ||= {};          // 侧栏分区：scenes / icons / plugins
+sideState.collapsed ||= {};          // 侧栏分区：scenes
 sideState.openPacks ||= [];          // 展开着的图标包
 function saveSideState() {
   try { localStorage.setItem(SIDE_STATE_KEY, JSON.stringify(sideState)); } catch { /* ignore */ }
@@ -580,1108 +568,6 @@ function saveSideState() {
 
 const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const packIconUrl = (pack, file) => {
-  // 带上包的版本号：重名重裁（例如删掉再裁一个同名包）时浏览器不会拿旧缓存显示
-  const rev = (iconPacks || []).find((p) => p && p.id === pack)?.rev || "";
-  return `/api/iconpack/${encodeURIComponent(pack)}/${encodeURIComponent(file)}${rev ? `?v=${rev}` : ""}`;
-};
-const pluginIconUrl = (id, idx) => `/api/plugin-icon/${encodeURIComponent(id)}/${idx}`;
-
-function iconTile(pack, file) {
-  const label = file.replace(/\.[^.]+$/, "");
-  return `<img loading="lazy" draggable="false" data-name="pack:${escHtml(pack)}/${escHtml(file)}"`
-    + ` src="${packIconUrl(pack, file)}" title="${escHtml(label)}" alt="" />`;
-}
-
-/* 裁图包里的第 n 张（1 起，按屏幕从左到右、从上到下）对应哪个键 */
-const cropKeyOfIndex = (n) => {
-  const col = (n - 1) % 5;
-  const row = Math.floor((n - 1) / 5);      // 0 = 屏幕上排
-  return (2 - row) * 5 + col + 1;
-};
-
-function fillPackTiles(details) {
-  const tiles = details.querySelector(".tiles");
-  if (!tiles || tiles.dataset.filled) return;
-  const pack = iconPacks.find((p) => p.id === details.dataset.pack);
-  if (!pack) return;
-  if (pack.crop) {
-    // 裁图包：动图照常播（裁出来的 GIF 就是要看动效），
-    // 每格右下角标出它属于哪个键，5 列排布和屏幕一致，拖的时候不会对错行
-    tiles.innerHTML = pack.files.map((f, i) => {
-      const key = cropKeyOfIndex(i + 1);
-      return `<span class="tile-wrap" title="键 ${key}">`
-        + `<img loading="lazy" draggable="false" data-name="pack:${escHtml(pack.id)}/${escHtml(f)}"`
-        + ` src="${packIconUrl(pack.id, f)}" alt="" />`
-        + `<i class="tile-key">${key}</i></span>`;
-    }).join("");
-  } else {
-    tiles.innerHTML = pack.files.map((f) => iconTile(pack.id, f)).join("");
-  }
-  tiles.dataset.filled = "1";
-}
-
-async function loadIcons(refresh = false) {
-  const box = $("#icon-groups");
-  if (!box) return;
-  if (!iconPacks || refresh) {
-    try {
-      iconPacks = (await (await fetch("/api/iconpacks", { cache: "no-store" })).json()).packs || [];
-    } catch (_) {
-      iconPacks = [];
-    }
-  }
-  const total = iconPacks.reduce((n, p) => n + p.count, 0);
-  const cnt = $("#icon-count");
-  if (cnt) cnt.textContent = String(total);
-  const q = ($("#icon-search")?.value || "").toLowerCase().trim();
-
-  if (!iconPacks.length) {
-    box.innerHTML = `<div class="side-empty">没找到官方图标包。装了官方 Stream Dock 并下载过图标包后点「刷新」。</div>`;
-    return;
-  }
-  if (q) {
-    // 搜索：跨所有图标包匹配文件名 / 包名，最多显示 240 个
-    const hits = [];
-    for (const p of iconPacks) {
-      const packHit = p.name.toLowerCase().includes(q);
-      for (const f of p.files) {
-        if (packHit || f.toLowerCase().includes(q)) hits.push([p.id, f]);
-        if (hits.length >= 240) break;
-      }
-      if (hits.length >= 240) break;
-    }
-    box.innerHTML = hits.length
-      ? `<div class="icon-group search"><div class="group-title">搜索结果<em>${hits.length >= 240 ? "240+" : hits.length}</em></div>`
-        + `<div class="tiles">${hits.map(([id, f]) => iconTile(id, f)).join("")}</div></div>`
-      : `<div class="side-empty">没有匹配「${escHtml(q)}」的图标</div>`;
-    return;
-  }
-  const mineCount = iconPacks.filter((p) => p.mine).length;
-  let seenMine = false, seenOfficial = false;
-  box.innerHTML = iconPacks.map((p) => {
-    const open = sideState.openPacks.includes(p.id);
-    // 裁图包：封面拼成 5×3 的整图缩略，一眼就能看出排布对不对
-    const cover = !p.files.length ? ""
-      : (p.crop && p.files.length >= 5
-        ? `<span class="cover crop-cover">${p.files.slice(0, 15).map((f) => `<img src="${packIconUrl(p.id, f)}" alt="" />`).join("")}</span>`
-        : `<img class="cover" src="${packIconUrl(p.id, p.files[0])}" alt="" />`);
-    let head = "";
-    if (p.mine && !seenMine) {
-      seenMine = true;
-      head = `<div class="lib-sec">我的图标</div>`;
-    }
-    if (!p.mine && !seenOfficial) {
-      seenOfficial = true;
-      head = (!mineCount
-        ? `<div class="lib-sec">我的图标</div>`
-          + `<div class="side-empty small">还没有：点控制台右下角「裁图工具」，把一张图裁成 15 张就存到这里。</div>`
-        : "") + `<div class="lib-sec">官方图标包</div>`;
-    }
-    return head + `<details class="icon-group" data-pack="${escHtml(p.id)}"${p.crop ? ' data-crop="1"' : ""}${open ? " open" : ""}>`
-      + `<summary>${cover}<span class="g-name" title="${escHtml(p.author ? `${p.name} · ${p.author}` : p.name)}">${escHtml(p.name)}</span><em>${p.count}</em></summary>`
-      + `<div class="tiles"></div></details>`;
-  }).join("");
-  box.querySelectorAll("details.icon-group").forEach((d) => {
-    if (d.open) fillPackTiles(d);
-    d.addEventListener("toggle", () => {
-      const id = d.dataset.pack;
-      sideState.openPacks = sideState.openPacks.filter((x) => x !== id);
-      if (d.open) {
-        fillPackTiles(d);
-        sideState.openPacks.push(id);
-      }
-      saveSideState();
-    });
-  });
-}
-
-/* ---------------------------------------------------- 图标库「相册」分类 */
-let libraryItems = null;
-
-function libraryTile(it) {
-  const name = escHtml(it.name);
-  return `<span class="lib-cell" title="${name}" data-file="${name}">`
-    + `<img loading="lazy" draggable="false" data-name="lib:${name}"`
-    + ` src="/api/library/${encodeURIComponent(it.name)}?v=${it.mtime || 0}" alt="" /></span>`;
-}
-
-function renderLibrary() {
-  const box = $("#lib-album");
-  if (!box) return;
-  const items = libraryItems || [];
-  const cnt = $("#lib-count");
-  if (cnt) cnt.textContent = String(items.length);
-  box.innerHTML = items.length
-    ? items.map(libraryTile).join("")
-    : `<div class="side-empty small">空的：点右上角「＋ 添加」，或者在壁纸/幻灯片里选过的图会自动收进来。</div>`;
-}
-
-async function loadLibrary() {
-  try {
-    libraryItems = (await (await fetch("/api/library", { cache: "no-store" })).json()).items || [];
-  } catch (_) {
-    libraryItems = [];
-  }
-  renderLibrary();
-}
-
-function bindLibrary() {
-  const add = $("#lib-add");
-  if (!add || add.dataset.bound) return;
-  add.dataset.bound = "1";
-  add.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "image/*";
-    input.multiple = true;
-    input.addEventListener("change", async () => {
-      const files = [...(input.files || [])];
-      if (!files.length) return;
-      const rels = [];
-      for (const f of files) {
-        try {
-          const r = await upload(f);
-          if (r && r.file) rels.push(r.file);
-        } catch (_) { /* 掉一张不算错 */ }
-      }
-      if (rels.length) {
-        const r = await post("/api/library/add", { files: rels });
-        toast(`已收进相册 ${r.added || 0} 张`, 1600);
-        libraryItems = r.items || [];
-        renderLibrary();
-      }
-    });
-    input.click();
-  });
-}
-
-/* 相册瓦片的右键菜单：和图标库瓦片用同一套菜单（showLibMenu） */
-function bindLibraryMenu() {
-  document.addEventListener("contextmenu", (e) => {
-    const cell = e.target.closest?.(".lib-album .lib-cell");
-    if (!cell) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const file = cell.dataset.file;
-    showLibMenu(e.clientX, e.clientY, [
-      {
-        label: "设为壁纸",
-        onPick: async () => {
-          const r = await post("/api/wallpaper/file", { file: `assets/library/${file}` });
-          toast(r.ok ? "已设为壁纸" : "设壁纸失败", 1600);
-          await refreshState();
-        },
-      },
-      {
-        label: "加到待机幻灯片",
-        onPick: async () => {
-          const r = await post("/api/album/add", { files: [`assets/library/${file}`] });
-          toast(r.ok ? "已加到幻灯片" : "加不进去（可能不是图片）", 1800);
-          await refreshState();
-        },
-      },
-      { label: "打开图片位置", onPick: () => post("/api/library/reveal", { name: file }) },
-      {
-        label: "从相册删除",
-        danger: true,
-        onPick: async () => {
-          if (!(await confirmDialog(`从相册里删掉「${escHtml(file)}」？<br><small>只删相册里的这份，原来的文件不动。</small>`))) return;
-          const r = await post("/api/library/remove", { name: file });
-          libraryItems = r.items || [];
-          renderLibrary();
-          toast("已从相册删除", 1400);
-        },
-      },
-    ]);
-  });
-}
-
-/* 相册分区支持把图片拖进来（和图标库、壁纸、幻灯片一样） */
-function bindLibraryDrop() {
-  const sec = document.querySelector('.side-sec[data-sec="library"]');
-  const box = $("#lib-album");
-  if (!sec || !box || sec.dataset.dropBound) return;
-  sec.dataset.dropBound = "1";
-  let depth = 0;
-  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-  sec.addEventListener("dragenter", (e) => {
-    if (!isFiles(e)) return;
-    depth += 1;
-    sec.classList.add("drop-hot");
-  });
-  sec.addEventListener("dragover", (e) => {
-    if (!isFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = "copy";
-  });
-  sec.addEventListener("dragleave", (e) => {
-    if (!isFiles(e)) return;
-    depth = Math.max(0, depth - 1);
-    if (!depth) sec.classList.remove("drop-hot");
-  });
-  sec.addEventListener("drop", async (e) => {
-    if (!isFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    depth = 0;
-    sec.classList.remove("drop-hot");
-    const files = [...(e.dataTransfer?.files || [])];
-    if (!files.length) return;
-    const rels = [];
-    for (const f of files) {
-      if (!/\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name)) continue;
-      try {
-        const r = await upload(f);
-        if (r && r.file) rels.push(r.file);
-      } catch (_) { /* 掉一张不算错 */ }
-    }
-    if (!rels.length) {
-      toast("相册只收图片（PNG / JPG / GIF / WebP / BMP）", 2200);
-      return;
-    }
-    await libraryCollectFiles(files);
-  });
-}
-
-/* 拖系统图片文件到侧栏「相册」：原文件名收进分类（去重、重名加序号都在服务端做） */
-async function libraryCollectFiles(files) {
-  const imgs = [...(files || [])].filter((f) => /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
-  if (!imgs.length) {
-    toast("相册只收图片（PNG / JPG / GIF / WebP / BMP）", 2200);
-    return;
-  }
-  const payload = [];
-  for (const f of imgs) {
-    try {
-      payload.push({ name: f.name, dataUrl: await readAsDataURL(f) });
-    } catch (_) { /* 掉一张不算错 */ }
-  }
-  if (!payload.length) return;
-  const r = await post("/api/library/collect", { files: payload });
-  libraryItems = r.items || [];
-  renderLibrary();
-  toast(r.added ? `已收进相册 ${r.added} 张` : "这些图已经在相册里了", 1600);
-}
-
-/* --------------------------------------------------------------- 裁图工具 */
-/* 控制台键位（视觉顺序）：上排 11-15、中排 6-10、下排 1-5 */
-const CROP_KEYS = [11, 12, 13, 14, 15, 6, 7, 8, 9, 10, 1, 2, 3, 4, 5];
-
-function openCropTool() {
-  if (document.querySelector(".crop-modal")) return;
-  const box = document.createElement("div");
-  box.className = "modal confirm-modal crop-modal";
-  box.innerHTML = `<div class="confirm-card crop-card">
-    <div class="crop-head">
-      <h2>裁图工具</h2>
-      <p>把一张图片拖到左边，右边就是 15 个屏幕键各自的画面。保存后会进「我的图标」，文件夹名就是图片名。</p>
-    </div>
-    <div class="crop-body">
-      <div class="crop-left">
-        <div class="crop-drop" id="crop-drop">
-          <img id="crop-src" alt="" hidden />
-          <div class="crop-empty" id="crop-empty">把图片拖到这里<br><span>或点一下选择文件 · PNG / JPG / GIF</span></div>
-        </div>
-        <div class="kv-line as-fit-row"><span>铺放</span>
-          <span class="seg-group compact" id="crop-fit">
-            <button class="seg on" data-fit="cover">填充</button>
-            <button class="seg" data-fit="contain">完整</button>
-            <button class="seg" data-fit="fill">拉伸</button>
-          </span>
-        </div>
-        <p class="crop-name" id="crop-name">还没有选图片</p>
-        <input type="file" id="crop-file" accept="image/*" hidden />
-      </div>
-      <div class="crop-grid" id="crop-grid">${CROP_KEYS.map((k) => `<div class="crop-cell" data-key="${k}"><img alt="" /><span>${k}</span></div>`).join("")}</div>
-    </div>
-    <div class="confirm-actions">
-      <button class="seg" id="crop-cancel">取消</button>
-      <button class="seg on" id="crop-save" disabled>保存到「我的图标」</button>
-    </div>
-  </div>`;
-  document.body.appendChild(box);
-
-  const drop = $("#crop-drop", box);
-  const srcImg = $("#crop-src", box);
-  const emptyEl = $("#crop-empty", box);
-  const nameEl = $("#crop-name", box);
-  const grid = $("#crop-grid", box);
-  const saveBtn = $("#crop-save", box);
-  const fileEl = $("#crop-file", box);
-
-  let token = "";
-  let fileRel = "";
-  let baseName = "";
-  let fit = "cover";
-  let busy = false;
-
-  // 右侧 15 张的尺寸跟控制台预览区一致（同 cell 边长、同缝隙）
-  const boardEl = document.querySelector(".ring-board");
-  let cell = 70;
-  let cellGap = 8;
-  if (boardEl) {
-    const cs = getComputedStyle(boardEl);
-    const first = parseFloat((cs.gridTemplateColumns || "").split(/\s+/)[0]);
-    const g0 = parseFloat(cs.columnGap);
-    if (Number.isFinite(first) && first > 4) cell = Math.round(first);
-    if (Number.isFinite(g0) && g0 >= 0) cellGap = Math.round(g0);
-  }
-  const room = Math.max(300, Math.min(620, window.innerWidth * 0.42));
-  const want = 5 * cell + 4 * cellGap;
-  if (want > room) {
-    const k = room / want;
-    cell = Math.max(24, Math.floor(cell * k));
-    cellGap = Math.max(0, Math.round(cellGap * k));
-  }
-  const gridH = 3 * cell + 2 * cellGap;
-  grid.style.gridTemplateColumns = `repeat(5, ${cell}px)`;
-  grid.style.gridTemplateRows = `repeat(3, ${cell}px)`;
-  grid.style.columnGap = `${cellGap}px`;
-  grid.style.rowGap = `${cellGap}px`;
-  grid.style.width = `${5 * cell + 4 * cellGap}px`;
-  drop.style.height = `${gridH}px`;
-
-  const cancelToken = () => {
-    const old = token;
-    token = "";
-    if (old) post("/api/iconcrop/cancel", { token: old }).catch(() => {});
-  };
-
-  const close = () => {
-    cancelToken();
-    box.remove();
-  };
-
-  const paint = () => {
-    saveBtn.disabled = !token || busy;
-  };
-
-  const preview = async () => {
-    if (!fileRel) return;
-    cancelToken();
-    saveBtn.disabled = true;
-    const r = await post("/api/iconcrop/preview", { file: fileRel, fit, gap: KEY_GAP, name: baseName });
-    if (!r.ok || !r.token) {
-      nameEl.textContent = r.reason || r.error || "这张图裁不了，换一张试试";
-      saveBtn.disabled = true;
-      return;
-    }
-    token = r.token;
-    baseName = r.name || baseName;
-    srcImg.src = r.src + `&v=${Date.now()}`;
-    srcImg.hidden = false;
-    emptyEl.hidden = true;
-    nameEl.innerHTML = `保存为：<b>${escHtml(baseName)}</b>${r.animated ? ` · 动图 ${r.frames} 帧` : ""}`;
-    const stamp = Date.now();
-    grid.querySelectorAll(".crop-cell").forEach((cell) => {
-      const k = Number(cell.dataset.key);
-      const im = cell.querySelector("img");
-      im.src = `${r.tiles[k - 1]}&v=${stamp}`;
-    });
-    paint();
-  };
-
-  const takeFiles = async (files) => {
-    const f = (files || [])[0];
-    if (!f) return;
-    if (!/^image\//.test(f.type || "")) {
-      toast("只能放图片（PNG / JPG / GIF）", 1800);
-      return;
-    }
-    nameEl.textContent = "正在读入…";
-    baseName = (f.name || "").replace(/\.[^.]+$/, "").slice(0, 60);
-    try {
-      const r = await upload(f);
-      fileRel = r.file;
-      await preview();
-    } catch (err) {
-      nameEl.textContent = `读入失败：${err.message || err}`;
-    }
-  };
-
-  drop.addEventListener("click", () => fileEl.click());
-  drop.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    drop.classList.add("over");
-  });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    takeFiles(e.dataTransfer?.files);
-  });
-  fileEl.addEventListener("change", () => {
-    takeFiles(fileEl.files);
-    fileEl.value = "";
-  });
-
-  box.querySelectorAll("#crop-fit [data-fit]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      fit = b.dataset.fit;
-      box.querySelectorAll("#crop-fit [data-fit]").forEach((x) => x.classList.toggle("on", x === b));
-      if (fileRel) await preview();
-    });
-  });
-
-  saveBtn.addEventListener("click", async () => {
-    if (!token || busy) return;
-    busy = true;
-    saveBtn.disabled = true;
-    saveBtn.textContent = "正在保存…";
-    const r = await post("/api/iconcrop/save", { token, name: baseName });
-    busy = false;
-    saveBtn.textContent = "保存到「我的图标」";
-    if (!r.ok) {
-      toast(r.reason || r.error || "保存失败", 2600);
-      paint();
-      return;
-    }
-    token = "";
-    toast(`已存进「我的图标」：${r.pack.name}（${r.pack.count} 个）`, 2400);
-    await loadIcons(true);
-    box.remove();
-  });
-
-  $("#crop-cancel", box).addEventListener("click", close);
-  box.addEventListener("click", (e) => { if (e.target === box) close(); });
-  document.addEventListener("keydown", function onEsc(e) {
-    if (!document.body.contains(box)) { document.removeEventListener("keydown", onEsc); return; }
-    if (e.key === "Escape") { document.removeEventListener("keydown", onEsc); close(); }
-  });
-}
-
-async function loadPlugins(refresh = false) {
-  const box = $("#plugin-list");
-  if (!box) return;
-  if (!pluginItems || refresh) {
-    try {
-      pluginItems = (await (await fetch("/api/plugins", { cache: "no-store" })).json()).plugins || [];
-    } catch (_) {
-      pluginItems = [];
-    }
-  }
-  const q = ($("#icon-search")?.value || "").toLowerCase().trim();
-  const match = (p) => !q || [p.name, p.author, p.id, ...p.actions.map((a) => a.name)]
-    .some((v) => String(v || "").toLowerCase().includes(q));
-  const list = pluginItems.filter((p) => !p.custom).filter(match);
-  const cnt = $("#plugin-count");
-  if (cnt) cnt.textContent = String(pluginItems.filter((p) => !p.custom).length);
-  if (!list.length) {
-    box.innerHTML = `<div class="side-empty">${pluginItems.length ? "没有匹配的插件" : "没找到官方插件"}</div>`;
-    return;
-  }
-  const row = (p) => {
-    const icon = p.hasIcon ? `<img class="pl-icon" src="${pluginIconUrl(p.id, -1)}" alt="" />` : `<span class="pl-icon none">◇</span>`;
-    const acts = p.actions.map((a, i) =>
-      `<div class="pl-act${a.supported === false ? " unsupported" : ""}" data-uuid="${escHtml(a.uuid || "")}" title="${escHtml(a.supported === false
-        ? `${a.name}：官方程序内置的功能，控制台暂不支持` : (a.tooltip || a.name))}">`
-      + (a.hasIcon
-        ? `<img loading="lazy" draggable="false" data-name="plugin:${escHtml(p.id)}/${i}" src="${pluginIconUrl(p.id, i)}" alt="" />`
-        : `<span class="pl-act-noimg">—</span>`)
-      + `<span>${escHtml(a.name)}</span></div>`).join("");
-    return `<details class="plugin${p.downloaded ? " downloaded" : ""}" data-plugin="${escHtml(p.id)}">`
-      + `<summary>${icon}<span class="pl-meta"><b>${escHtml(p.name)}</b>`
-      + `<small>${escHtml([p.author, p.version && `v${p.version}`].filter(Boolean).join(" · "))}</small></span>`
-      + `<em>${p.actions.length}</em></summary>`
-      + (p.description ? `<p class="pl-desc">${escHtml(p.description)}</p>` : "")
-      + `<div class="pl-acts">${acts || "<span class='side-empty'>没有动作</span>"}</div></details>`;
-  };
-  const groups = [
-    ["downloaded", "已下载", list.filter((p) => p.downloaded)],
-    ["builtin", "官方内置", list.filter((p) => !p.downloaded)],
-  ];
-  // 分组也可折叠：默认展开「已下载」、收起「官方内置」；搜索时全部展开
-  box.innerHTML = groups.filter(([, , items]) => items.length).map(([id, label, items]) => {
-    const open = q || (sideState.pluginGroups?.[id] ?? id === "downloaded");
-    return `<details class="pl-groupbox" data-group="${id}"${open ? " open" : ""}>`
-      + `<summary class="pl-group"><i class="chev"></i><span>${label}</span><em>${items.length}</em></summary>`
-      + `${items.map(row).join("")}</details>`;
-  }).join("");
-  box.querySelectorAll(".pl-groupbox").forEach((d) => {
-    d.addEventListener("toggle", () => {
-      if (q) return;
-      sideState.pluginGroups = { ...(sideState.pluginGroups || {}), [d.dataset.group]: d.open };
-      saveSideState();
-    });
-  });
-}
-
-/* ------------------------------------------------- 图标库 / 插件库的右键菜单 */
-let libMenuEl = null;
-
-function hideLibMenu() {
-  if (libMenuEl) {
-    libMenuEl.remove();
-    libMenuEl = null;
-  }
-}
-
-function showLibMenu(x, y, items) {
-  hideLibMenu();
-  if (!items.length) return;
-  const menu = document.createElement("div");
-  menu.className = "key-menu lib-menu";
-  menu.innerHTML = items.map((it, i) =>
-    `<button data-i="${i}"${it.danger ? ' class="danger"' : ""}>${escHtml(it.label)}</button>`).join("");
-  document.body.appendChild(menu);
-  libMenuEl = menu;
-  const w = 230, h = items.length * 34 + 10;
-  menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - w - 8))}px`;
-  menu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - h - 8))}px`;
-  menu.addEventListener("pointerdown", (e) => e.stopPropagation());
-  menu.addEventListener("click", (e) => {
-    const btn = e.target.closest("button");
-    if (!btn) return;
-    const it = items[Number(btn.dataset.i)];
-    hideLibMenu();
-    it?.onPick?.();
-  });
-}
-
-document.addEventListener("pointerdown", (e) => {
-  if (libMenuEl && !libMenuEl.contains(e.target)) hideLibMenu();
-}, true);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") hideLibMenu();
-});
-
-async function deleteIconFile(packId, fname) {
-  if (!(await confirmDialog(`删除图标「${escHtml(fname)}」？<br><br>文件会移进回收站，可以从回收站还原。`))) return;
-  const r = await post("/api/iconpacks/delete", { pack: packId, file: fname });
-  toast(r.message || (r.ok ? "已删除" : "删除失败"), 2600);
-  if (r.ok) await loadIcons(true);
-}
-
-async function deleteIconPack(packId, packName) {
-  if (packId === "local") {
-    toast("本地图标是单个文件，请在小图标上右键逐个删除", 2400);
-    return;
-  }
-  if (!(await confirmDialog(`删除整个图标包「${escHtml(packName)}」？<br><br>`
-    + `官方 Stream Dock 里也会消失，需要时得在商店重新下载。<br>文件会移进回收站。`))) return;
-  const r = await post("/api/iconpacks/delete", { pack: packId });
-  toast(r.message || (r.ok ? "已删除" : "删除失败"), 2800);
-  if (r.ok) await loadIcons(true);
-}
-
-async function deletePluginAction(pid, uuid, aname) {
-  if (!(await confirmDialog(`删除动作「${escHtml(aname)}」？<br><br>`
-    + `会改写这个插件的 manifest.json（原文件备份成 manifest.json.m18bak），`
-    + `官方软件里也会看不到这个动作。`))) return;
-  const r = await post("/api/plugins/delete-action", { plugin: pid, uuid });
-  toast(r.message || (r.ok ? "已删除" : "删除失败"), 3200);
-  if (r.ok) {
-    await loadPlugins(true);
-    await refreshState();
-  }
-}
-
-async function deletePlugin(pid, pname) {
-  if (!(await confirmDialog(`删除整个插件「${escHtml(pname)}」？<br><br>`
-    + `插件文件夹会移进回收站；绑着它的按键会被清空。<br>`
-    + `官方 Stream Dock 里也会消失，需要时得在商店重新下载。`))) return;
-  const r = await post("/api/plugins/delete", { plugin: pid });
-  toast(r.message || (r.ok ? "已删除" : "删除失败"), 3000);
-  if (r.ok) {
-    await loadPlugins(true);
-    await loadIcons(true);
-    await refreshState();
-  }
-}
-
-async function revealIcon(packId, fname) {
-  const r = await post("/api/iconpacks/reveal", fname ? { pack: packId, file: fname } : { pack: packId });
-  if (!r.ok) toast("没找到这个图标：可能已经被删掉了", 2400);
-}
-
-async function revealPlugin(pid) {
-  const r = await post("/api/plugins/reveal", { plugin: pid });
-  if (!r.ok) toast("没找到这个插件：可能已经被删掉了", 2400);
-}
-
-function bindLibMenus() {
-  $("#icon-groups")?.addEventListener("contextmenu", (e) => {
-    const det = e.target.closest("details.icon-group");
-    if (!det) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const packId = det.dataset.pack || "";
-    const packName = det.querySelector(".g-name")?.textContent?.trim() || packId;
-    const items = [];
-    const img = e.target.closest("img[data-name]");
-    if (img && img.dataset.name.startsWith("pack:")) {
-      const rest = img.dataset.name.slice(5);
-      const cut = rest.indexOf("/");
-      const pid = cut === -1 ? rest : rest.slice(0, cut);
-      const fname = cut === -1 ? "" : rest.slice(cut + 1);
-      if (fname) {
-        items.push({ label: `删除这个图标（${fname.replace(/\.[^.]+$/, "")}）`, danger: true,
-                     onPick: () => deleteIconFile(pid, fname) });
-        items.push({ label: "打开所在文件夹", onPick: () => revealIcon(pid, fname) });
-      }
-      items.push({ label: `删除整个图标包（${packName}）`, danger: true,
-                   onPick: () => deleteIconPack(pid, packName) });
-      if (!fname) items.push({ label: "打开所在文件夹", onPick: () => revealIcon(pid) });
-    } else {
-      items.push({ label: `删除整个图标包（${packName}）`, danger: true,
-                   onPick: () => deleteIconPack(packId, packName) });
-      items.push({ label: "打开所在文件夹", onPick: () => revealIcon(packId) });
-    }
-    showLibMenu(e.clientX, e.clientY, items);
-  });
-
-  $("#plugin-list")?.addEventListener("contextmenu", (e) => {
-    const row = e.target.closest("details.plugin");
-    if (!row) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const pid = row.dataset.plugin || "";
-    const pname = row.querySelector(".pl-meta b")?.textContent?.trim() || pid;
-    const act = e.target.closest(".pl-act");
-    const items = [];
-    if (act && act.dataset.uuid) {
-      const aname = act.querySelector("span")?.textContent?.trim() || act.dataset.uuid;
-      items.push({ label: `删除这个动作（${aname}）`, danger: true,
-                   onPick: () => deletePluginAction(pid, act.dataset.uuid, aname) });
-      items.push({ label: "打开所在文件夹", onPick: () => revealPlugin(pid) });
-    }
-    items.push({ label: `删除整个插件（${pname}）`, danger: true, onPick: () => deletePlugin(pid, pname) });
-    if (!act) items.push({ label: "打开所在文件夹", onPick: () => revealPlugin(pid) });
-    showLibMenu(e.clientX, e.clientY, items);
-  });
-}
-
-/* 相册图片能拖到哪儿：按键、待机幻灯片、相册场景编辑区、壁纸 */
-function libDropZoneAt(x, y) {
-  const el = document.elementFromPoint(x, y);
-  if (!el) return null;
-  const cell = el.closest(".ring-board .cell[data-key]");
-  if (cell) return { kind: "key", el: cell };
-  if (el.closest("#sel-thumb")) return { kind: "key", el: $("#sel-thumb") };
-  const ed = el.closest("#album-editor");
-  if (ed) return { kind: "sceneAlbum", el: ed };
-  const card = el.closest("#album-card");
-  if (card) return { kind: "standbyAlbum", el: card };
-  const wp = el.closest("#wp-grid");
-  if (wp) return { kind: "wallpaper", el: wp };
-  return null;
-}
-
-/* 从相册分类拖一张图出去：加进相册场景 / 待机幻灯片 / 设为壁纸 */
-async function dropLibraryImage(name, zone) {
-  const rel = `assets/library/${name}`;
-  if (zone.kind === "wallpaper") {
-    const r = await post("/api/wallpaper/file", { file: rel });
-    toast(r.ok ? "已设为壁纸" : "设壁纸失败", 1600);
-    await refreshState();
-    return;
-  }
-  if (zone.kind === "standbyAlbum") {
-    const r = await post("/api/album/add", { files: [rel] });
-    if (r && r.items) renderAlbum(r);
-    toast(r.ok ? "已加到待机幻灯片" : "加不进去（可能不是图片）", 1800);
-    await refreshState();
-    return;
-  }
-  if (zone.kind === "sceneAlbum") {
-    const scene = activeAlbumScene();
-    if (!scene) {
-      toast("先在左上角选中一个相册场景，再拖进来", 2200);
-      return;
-    }
-    const r = await post("/api/album/add", { files: [rel], scene });
-    albumSceneSig = "";
-    renderAlbumEditor(r, scene);
-    window.m18ReloadScenes?.();
-    toast(r.ok ? `已加入相册场景「${scene}」` : "加入失败", 1800);
-  }
-}
-
-/* 图标瓦片 / 插件动作图标：单击 = 应用到选中键，拖动 = 放到目标键（事件委托，几千个图标只绑一次） */
-function bindIconDrag(container) {
-  container.addEventListener("pointerdown", (e) => {
-    // 相册瓦片的 img 外面还包着一层 .lib-cell（全局 img 设了 pointer-events:none）
-    let img = e.target.closest("img[data-name]");
-    if (!img) img = e.target.closest(".lib-cell, .gif-clock-view")?.querySelector("img[data-name]") || null;
-    if (!img || e.button !== 0) return;
-    e.preventDefault();
-    const start = { x: e.clientX, y: e.clientY };
-    let dragging = false;
-    const onMove = (ev) => {
-      if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6) {
-        dragging = true;
-        startGhost(img, ev.clientX, ev.clientY);
-      }
-      if (!dragging) return;
-      moveGhost(ev.clientX, ev.clientY);
-      clearDropHover();
-      if (img.dataset.name.startsWith("lib:")) {
-        const zone = libDropZoneAt(ev.clientX, ev.clientY);
-        if (zone && zone.kind !== "key") {
-          zone.el.classList.add("lib-drop-hot");
-          return;
-        }
-      }
-      const t = dropTargetAt(ev.clientX, ev.clientY);
-      if (t && !t.closest(".side-scroll")) t.classList.add("drop-hover");
-      // 悬停在某个屏幕键上：设备上的这个键也临时换成这张图，移开就还原
-      const hk = t?.dataset?.key ? Number(t.dataset.key) : 0;
-      const name = img.dataset.name;
-      if (hk >= 1 && hk <= 15) showDockPreview(hk, name);
-      else if (pendingIconOf()) showDockPreview(selectedKey, dockPreviewSrc(pendingIconOf()));
-      else hideDockPreview();
-    };
-    const onUp = async (ev) => {
-      document.removeEventListener("pointermove", onMove, true);
-      document.removeEventListener("pointerup", onUp, true);
-      endGhost();
-      clearDropHover();
-      {
-        const t0 = dragging ? dropTargetAt(ev.clientX, ev.clientY) : null;
-        const k0 = t0?.dataset?.key ? Number(t0.dataset.key) : 0;
-        if (dragging && !(k0 >= 1 && k0 <= 15)) {
-          if (pendingIconOf()) showDockPreview(selectedKey, dockPreviewSrc(pendingIconOf()));
-          else hideDockPreview();
-        }
-      }
-      let key = 0;
-      if (dragging) {
-        const t = dropTargetAt(ev.clientX, ev.clientY);
-        if (t?.classList.contains("cp-icon")) {
-          setCpIcon(img.dataset.name, img.src);
-          toast("已设为自制插件的图标（保存后生效）", 1400);
-          return;
-        }
-        // 相册分类的图：可以拖进相册场景 / 待机幻灯片 / 壁纸
-        if (img.dataset.name.startsWith("lib:")) {
-          const zone = libDropZoneAt(ev.clientX, ev.clientY);
-          if (zone && zone.kind !== "key") {
-            await dropLibraryImage(img.dataset.name.slice(4), zone);
-            return;
-          }
-        }
-        if (t?.dataset?.key) key = Number(t.dataset.key);
-        else if (t?.classList.contains("thumb")) key = selectedKey;
-      } else {
-        if (!selectedKey) {
-          toast("先选一个按键，或直接把图标拖到按键上", 1600);
-          return;
-        }
-        key = selectedKey;
-      }
-      if (!key) return;
-      if (!img.dataset.name.startsWith("plugin:") && refuseLayerImage()) return;
-      if (key > 15 && !img.dataset.name.startsWith("plugin:")) {
-        toast("底部三个实体键没有屏幕，不能放图标", 1600);
-        return;
-      }
-      if (img.dataset.name.startsWith("plugin:")) {
-        const m = img.dataset.name.slice(7).match(/^(.*)\/(\d+)$/);
-        if (!m) return;
-        const label = img.closest(".pl-act")?.querySelector("span")?.textContent || "插件动作";
-        if (key !== selectedKey) selectKey(key);
-        setPendingIcon(key, editGesture, {
-          kind: "plugin", plugin: m[1], index: Number(m[2]), src: img.src, label,
-        });
-        toast(`已放到按键 ${key}：${label}`, 1600);
-        return;
-      }
-      if (key !== selectedKey) selectKey(key);
-      setPendingIcon(key, editGesture, {
-        kind: "icon", name: img.dataset.name, src: img.src, label: "图标",
-      });
-      toast(`已放到按键 ${key}`, 1400);
-    };
-    document.addEventListener("pointermove", onMove, true);
-    document.addEventListener("pointerup", onUp, true);
-  });
-}
-
-
-/* ------------------------------------------------------------------ 自制插件 */
-const CP_TEMPLATES = {
-  counter: { name: "计数器", code: `// 计数器：每按一次 +1，数字显示在按键上；长按 1 秒清零。重启后也记得。
-M18.on("willAppear", (key) => key.setTitle(key.settings.count || 0));
-
-M18.on("keyDown", (key) => {
-  key.downAt = Date.now();
-});
-
-M18.on("keyUp", (key) => {
-  const n = Date.now() - key.downAt > 1000 ? 0 : (key.settings.count || 0) + 1;
-  key.save({ count: n });
-  key.setTitle(n);
-  if (n === 0) key.showOk();
-});
-` },
-  clock: { name: "数字时钟", code: `// 数字时钟：每秒在按键上画一次时间和日期
-function paint(key) {
-  key.draw((g, s) => {
-    const d = new Date();
-    g.fillStyle = "#0f1722";
-    g.fillRect(0, 0, s, s);
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    g.fillStyle = "#7fd4ff";
-    g.font = "bold 46px Segoe UI";
-    g.fillText(d.toTimeString().slice(0, 5), s / 2, s / 2 - 12);
-    g.fillStyle = "#c8d6e5";
-    g.font = "22px Microsoft YaHei";
-    g.fillText(\`\${d.getMonth() + 1}月\${d.getDate()}日 周\${"日一二三四五六"[d.getDay()]}\`, s / 2, s / 2 + 34);
-  });
-}
-
-M18.on("willAppear", (key) => {
-  paint(key);
-  key.every(1000, paint);
-});
-` },
-  web: { name: "网络数据", code: `// 定时请求一个网络接口，把结果显示在按键上；按一下立即刷新。
-// 这里用 wttr.in 查天气，换成你自己的地址和解析方式即可。
-const CITY = "Shanghai";
-
-async function refresh(key) {
-  try {
-    // M18.http 由控制台代发请求，不受跨域限制（直接用 fetch 很多接口会被拦）
-    const r = await M18.http(\`https://wttr.in/\${CITY}?format=%c%t\`);
-    key.setTitle(r.text.trim());
-  } catch (e) {
-    key.setTitle("请求失败");
-    M18.log("请求失败：", e);
-  }
-}
-
-M18.on("willAppear", (key) => {
-  refresh(key);
-  key.every(10 * 60 * 1000, refresh);   // 10 分钟刷新一次
-});
-M18.on("keyDown", refresh);
-` },
-  toggle: { name: "开关", code: `// 开关：按一下在「开 / 关」之间切换，按键颜色跟着变，并发送对应的热键。
-const ON_KEYS = "ctrl+alt+1";
-const OFF_KEYS = "ctrl+alt+2";
-
-function paint(key) {
-  const on = !!key.settings.on;
-  key.draw((g, s) => {
-    g.fillStyle = on ? "#1f9d55" : "#3a3f4b";
-    g.fillRect(0, 0, s, s);
-    g.fillStyle = "#fff";
-    g.font = "bold 52px Microsoft YaHei";
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    g.fillText(on ? "开" : "关", s / 2, s / 2);
-  });
-}
-
-M18.on("willAppear", paint);
-M18.on("keyDown", (key) => {
-  const on = !key.settings.on;
-  key.save({ on });
-  M18.hotkey(on ? ON_KEYS : OFF_KEYS);
-  paint(key);
-});
-` },
-  blank: { name: "空白", code: `// 在这里写你的插件。左下角「API 速查」里有可用的函数。
-M18.on("willAppear", (key) => {
-  key.setTitle("Hello");
-});
-
-M18.on("keyDown", (key) => {
-  M18.log("按下了", key.coordinates);
-  key.showOk();
-});
-` },
-};
-
-let cpItems = [];
-let cpCurrent = { id: null, icon: "", template: "counter", dirty: false };
-
-function cpLog(message, cls = "") {
-  const box = $("#cp-console");
-  if (!box) return;
-  const line = document.createElement("div");
-  line.className = `cp-line ${cls}`;
-  line.textContent = `[${new Date().toTimeString().slice(0, 8)}] ${message}`;
-  box.appendChild(line);
-  while (box.childElementCount > 200) box.firstElementChild.remove();
-  box.scrollTop = box.scrollHeight;
-}
-
-function setCpIcon(name, src) {
-  cpCurrent.icon = name;
-  const img = $("#cp-icon img");
-  img.src = src;
-  img.hidden = !src;
-  $("#cp-icon span").hidden = !!src;
-}
-
-function openCustom(item) {
-  if (item) {
-    cpCurrent = { id: item.id, icon: "", template: item.template || "", dirty: false };
-    $("#cp-name").value = item.name || "";
-    $("#cp-action").value = item.actionName && item.actionName !== item.name ? item.actionName : "";
-    $("#cp-desc").value = item.description || "";
-    $("#cp-template").value = item.template || "blank";
-    $("#cp-code").value = item.code || "";
-    const src = item.hasIcon ? `${pluginIconUrl(item.id, -1)}?v=${item.mtime}` : "";
-    setCpIcon("", src);
-  } else {
-    cpCurrent = { id: null, icon: "", template: "counter", dirty: false };
-    $("#cp-name").value = "";
-    $("#cp-action").value = "";
-    $("#cp-desc").value = "";
-    $("#cp-template").value = "counter";
-    $("#cp-code").value = CP_TEMPLATES.counter.code;
-    setCpIcon("", "");
-  }
-  $("#cp-delete").disabled = !cpCurrent.id;
-  $("#cp-reveal").disabled = !cpCurrent.id;
-  $("#cp-status").textContent = cpCurrent.id ? "" : "新插件（未保存）";
-  $("#cp-console").innerHTML = "";
-  cpLog(cpCurrent.id ? `正在编辑「${item.name}」` : "新建插件：改好名称和代码后点「保存并运行」", "muted");
-  renderCustomList();
-}
-
-function renderCustomList() {
-  const list = $("#cp-list");
-  if (list) {
-    list.innerHTML = cpItems.map((it) => `<button class="cp-item${it.id === cpCurrent.id ? " on" : ""}" data-id="${escHtml(it.id)}">`
-      + (it.hasIcon ? `<img src="${pluginIconUrl(it.id, -1)}?v=${it.mtime}" alt="" />` : "<i></i>")
-      + `<span>${escHtml(it.name)}</span></button>`).join("")
-      || `<div class="side-empty">还没有自制插件，点「新建」开始。</div>`;
-    list.querySelectorAll(".cp-item").forEach((b) => b.addEventListener("click", () => {
-      const it = cpItems.find((x) => x.id === b.dataset.id);
-      if (it) openCustom(it);
-    }));
-  }
-  const side = $("#custom-plugin-list");
-  if (side) {
-    side.innerHTML = cpItems.map((it) => `<div class="pl-act" title="${escHtml(it.description || it.name)}">`
-      + `<img loading="lazy" draggable="false" data-name="plugin:${escHtml(it.id)}/0" src="${pluginIconUrl(it.id, 0)}?v=${it.mtime}" alt="" />`
-      + `<span>${escHtml(it.actionName || it.name)}</span></div>`).join("")
-      || `<span class="side-empty">还没有</span>`;
-  }
-  const cnt = $("#custom-count");
-  if (cnt) cnt.textContent = String(cpItems.length);
-}
-
-async function loadCustomPlugins() {
-  try {
-    cpItems = (await post("/api/custom-plugins", {})).items || [];
-  } catch (_) {
-    cpItems = [];
-  }
-  renderCustomList();
-}
-
-function bindCustomLab() {
-  /* 自制插件区默认收起，点「展开」才占地方 */
-  const cpFold = $("#cp-fold");
-  const cpBody = $("#cp-body");
-  const setCpOpen = (open) => {
-    if (!cpBody || !cpFold) return;
-    cpBody.hidden = !open;
-    cpFold.textContent = open ? "收起" : "展开";
-    cpFold.classList.toggle("on", open);
-  };
-  setCpOpen(false);
-  cpFold?.addEventListener("click", () => setCpOpen(!!cpBody?.hidden));
-
-  $("#cp-agent").addEventListener("click", () => {
-    setCpOpen(true);
-    agentDialog().catch((e) => toast(`打开失败：${e.message || e}`));
-  });
-  const tpl = $("#cp-template");
-  tpl.innerHTML = Object.entries(CP_TEMPLATES).map(([k, t]) => `<option value="${k}">${t.name}</option>`).join("");
-  tpl.addEventListener("change", async () => {
-    const t = CP_TEMPLATES[tpl.value];
-    if (!t) return;
-    if (cpCurrent.dirty && !(await confirmDialog(`用「${t.name}」模板替换当前代码？`))) {
-      tpl.value = cpCurrent.template || "blank";
-      return;
-    }
-    $("#cp-code").value = t.code;
-    cpCurrent.template = tpl.value;
-    cpCurrent.dirty = false;
-    if (!$("#cp-name").value.trim()) $("#cp-name").value = t.name;
-  });
-  const code = $("#cp-code");
-  code.addEventListener("input", () => { cpCurrent.dirty = true; });
-  code.addEventListener("keydown", (e) => {
-    if (e.key === "Tab") {                       // Tab 插两个空格，而不是跳出输入框
-      e.preventDefault();
-      const { selectionStart: a, selectionEnd: b, value } = code;
-      code.value = `${value.slice(0, a)}  ${value.slice(b)}`;
-      code.selectionStart = code.selectionEnd = a + 2;
-      cpCurrent.dirty = true;
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-      e.preventDefault();
-      $("#cp-save").click();
-    }
-  });
-  $("#cp-icon").addEventListener("click", () => $("#cp-icon-file").click());
-  $("#cp-icon-file").addEventListener("change", async (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
-    if (!f) return;
-    const url = await readAsDataURL(f);
-    setCpIcon(url, url);
-  });
-  $("#cp-new").addEventListener("click", () => { setCpOpen(true); openCustom(null); });
-  $("#custom-new-side").addEventListener("click", () => {
-    setCpOpen(true);
-    openCustom(null);
-    $("#custom-lab").scrollIntoView({ behavior: "smooth", block: "start" });
-    setTimeout(() => $("#cp-name").focus(), 400);
-  });
-  $("#cp-save").addEventListener("click", async () => {
-    const name = $("#cp-name").value.trim();
-    if (!name) {
-      toast("先给插件起个名字", 1500);
-      $("#cp-name").focus();
-      return;
-    }
-    $("#cp-status").textContent = "保存中…";
-    const r = await post("/api/custom-plugins/save", {
-      id: cpCurrent.id, name, actionName: $("#cp-action").value.trim(), description: $("#cp-desc").value.trim(),
-      template: $("#cp-template").value, code: $("#cp-code").value, icon: cpCurrent.icon,
-    });
-    if (!r.ok) {
-      $("#cp-status").textContent = r.error || "保存失败";
-      toast(r.error || "保存失败", 1800);
-      return;
-    }
-    const isNew = !cpCurrent.id;
-    cpCurrent.id = r.id;
-    cpCurrent.icon = "";
-    cpCurrent.dirty = false;
-    $("#cp-status").textContent = `已保存 ${new Date().toTimeString().slice(0, 8)}`;
-    cpLog(isNew ? "已创建并启动；从左侧「自制插件」把它拖到按键上试试" : "已保存，正在运行的实例已热重载", "ok");
-    await loadCustomPlugins();
-    await loadPlugins(true);
-    await refreshState();
-    $("#cp-delete").disabled = false;
-    $("#cp-reveal").disabled = false;
-  });
-  $("#cp-delete").addEventListener("click", async () => {
-    if (!cpCurrent.id) return;
-    const it = cpItems.find((x) => x.id === cpCurrent.id);
-    if (!(await confirmDialog(`删除自制插件「${escHtml(it?.name || "")}」？绑定了它的按键会失效。`))) return;
-    await post("/api/custom-plugins/delete", { id: cpCurrent.id });
-    await loadCustomPlugins();
-    await loadPlugins(true);
-    openCustom(null);
-  });
-  $("#cp-reveal").addEventListener("click", () => cpCurrent.id && post("/api/custom-plugins/reveal", { id: cpCurrent.id }));
-  loadCustomPlugins().then(() => openCustom(cpItems[0] || null));
-}
-
-/* 侧栏分区折叠（记住状态） */
 function bindSidebar() {
   document.querySelectorAll(".side-sec[data-sec]").forEach((sec) => {
     const id = sec.dataset.sec;
@@ -1693,18 +579,6 @@ function bindSidebar() {
       saveSideState();
     });
   });
-  $("#icon-collapse")?.addEventListener("click", () => {
-    sideState.openPacks = [];
-    saveSideState();
-    document.querySelectorAll("#icon-groups details[open]").forEach((d) => { d.open = false; });
-  });
-  bindIconDrag($("#icon-groups"));
-  bindIconDrag($("#lib-album"));
-  bindIconDrag($("#plugin-list"));
-  bindIconDrag($("#custom-plugin-list"));
-  bindLibMenus();
-  window.M18GifClock?.observe($("#icon-groups"));
-  window.M18GifClock?.observe($("#lib-album"));
 }
 
 /* ------------------------------------------------------- 拖拽幽灵（通用） */
@@ -1792,42 +666,6 @@ function hideKeyMenu() {
 }
 
 /* 插件设置页（Property Inspector）：iframe 加载插件自带的设置网页，按官方协议注册 */
-async function openPluginSettings(key) {
-  const r = await post("/api/plugin/pi", { key });
-  if (!r.ok) {
-    toast(r.error || "打不开插件设置", 1800);
-    return;
-  }
-  const modal = document.createElement("div");
-  modal.className = "modal pi-modal";
-  modal.innerHTML = `<div class="modal-card pi-card">
-      <div class="modal-head"><h2>插件设置 · ${escHtml(r.name)}（按键 ${key}）</h2>
-        <button class="seg small" data-close>关闭</button></div>
-      <iframe class="pi-frame" title="插件设置"></iframe>
-    </div>`;
-  document.body.appendChild(modal);
-  const frame = modal.querySelector("iframe");
-  // 设置页由插件专用端口提供（和控制台不同源，调不了控制台接口），中转页负责注册，结果用 postMessage 告诉这里
-  const pluginOrigin = new URL(r.frame).origin;
-  const onMsg = (e) => {
-    if (e.origin !== pluginOrigin || e.source !== frame.contentWindow || e.data?.type !== "m18-pi") return;
-    if (e.data.error) toast(e.data.error, 2200);
-  };
-  window.addEventListener("message", onMsg);
-  frame.src = r.frame + "#" + encodeURIComponent(JSON.stringify({
-    url: r.url, port: r.port, uuid: r.uuid, info: r.info, actionInfo: r.actionInfo,
-  }));
-  const close = async () => {
-    window.removeEventListener("message", onMsg);
-    modal.remove();                       // iframe 卸载即断开设置页连接
-    await post("/api/plugin/pi-closed", { key });
-    await refreshState();
-  };
-  modal.querySelector("[data-close]").addEventListener("click", close);
-  modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
-}
-
-/* 按键编辑预览区右键：在资源管理器里定位图标（原始来源 / 控制台里的副本） */
 let thumbMenuEl = null;
 async function showThumbMenu(x, y) {
   if (!selectedKey) {
@@ -1956,37 +794,6 @@ document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest?.(".key-menu")) hideKeyMenu();
 }, true);
 
-/* 相册图片右键菜单：打开图片所在位置（和图标库同一套菜单样式） */
-function closeImageMenu() {
-  hideLibMenu();
-}
-
-function imageMenu(x, y, opts) {
-  showLibMenu(x, y, [{
-    label: "打开图片位置",
-    onPick: async () => {
-      const r2 = await post("/api/album/reveal", { scene: opts.scene || "", index: opts.index });
-      if (!r2?.ok) toast("打不开这张图片（文件可能已被移走）", 2000);
-    },
-  }]);
-}
-
-document.addEventListener("contextmenu", (e) => {
-  const box = e.target.closest?.("#as-strip, #album-strip, #as-preview, #album-preview");
-  if (!box) { closeImageMenu(); return; }
-  const thumb = e.target.closest(".album-thumb");
-  let index = thumb ? Number(thumb.dataset.i) : NaN;
-  if (!Number.isFinite(index)) {
-    const on = box.querySelector?.(".album-thumb.on") || document.querySelector(
-      `${box.id === "as-strip" ? "#as-strip" : "#album-strip"} .album-thumb.on`);
-    index = on ? Number(on.dataset.i) : 0;
-  }
-  e.preventDefault();
-  const scene = box.closest("#album-editor") || box.id === "as-strip" || box.id === "as-preview"
-    ? (activeAlbumScene() || "") : "";
-  imageMenu(e.clientX, e.clientY, { scene, index });
-});
-
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeImageMenu();
@@ -2027,13 +834,12 @@ function newSceneDialog() {
       <div class="confirm-body">
         <p class="scene-new-title">新建场景</p>
         <div class="scene-new-row"><span>名称</span>
-          <input id="scene-new-name" maxlength="30" placeholder="例如：工作 / 相册 2" />
+          <input id="scene-new-name" maxlength="30" placeholder="例如：工作 / 时钟" />
         </div>
         <div class="scene-new-row"><span>类型</span>
           <span class="seg-group compact" id="scene-new-kind">
             <button class="seg on" data-kind="normal">普通场景</button>
-            <button class="seg" data-kind="album">相册场景</button>
-            <button class="seg" data-kind="effect">灯效场景</button>
+            <button class="seg" data-kind="effect">时钟场景</button>
           </span>
         </div>
         <p class="muted small" id="scene-new-hint">普通场景：自己摆 15 个按键的画面和动作。</p>
@@ -2048,16 +854,9 @@ function newSceneDialog() {
     const hint = box.querySelector("#scene-new-hint");
     const hints = {
       normal: "普通场景：自己摆 15 个按键的画面和动作。",
-      album: "相册场景：整屏轮播图片，点任意屏幕键切到下一个场景。",
-      effect: "灯效场景：JavaScript 联合控制屏幕和灯珠，响应按键与电脑音频。默认科幻打击垫。",
+      effect: "时钟场景：整板显示数字时钟（日期、星期、秒数都显示），外圈灯带沿用右侧灯光设置。",
     };
     let kind = "normal";
-    const albumDefault = () => {
-      const used = new Set(sceneItems.map((i) => i.name));
-      for (let i = 1; ; i += 1) {
-        if (!used.has(`相册 ${i}`)) return `相册 ${i}`;
-      }
-    };
     let done = false;
     const finish = (v) => {
       if (done) return;
@@ -2076,82 +875,24 @@ function newSceneDialog() {
     const dateName = `场景 ${new Date().toLocaleDateString().replace(/\//g, "-")}`;
     nameEl.value = dateName;
     box.querySelectorAll("#scene-new-kind [data-kind]").forEach((b) => b.addEventListener("click", () => {
-      if (b.dataset.kind === "effect") {
+      kind = b.dataset.kind;
+      box.querySelectorAll("#scene-new-kind [data-kind]").forEach((x) => x.classList.toggle("on", x === b));
+      if (kind === "effect") {
         const used = new Set(sceneItems.map((i) => i.name));
-        let n = 1; while (used.has(`灯效 ${n}`)) n++;
-        nameEl.value = `灯效 ${n}`;
-      } else nameEl.value = b.dataset.kind === "album" ? albumDefault() : dateName;
+        let n = 1; while (used.has(`时钟 ${n}`)) n++;
+        nameEl.value = `时钟 ${n}`;
+      } else nameEl.value = dateName;
+      hint.textContent = hints[kind] || hints.normal;
     }));
     nameEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); submit(); }
       if (e.key === "Escape") { e.preventDefault(); finish(null); }
     });
-    box.querySelectorAll("#scene-new-kind [data-kind]").forEach((b) => b.addEventListener("click", () => {
-      kind = b.dataset.kind;
-      box.querySelectorAll("#scene-new-kind [data-kind]").forEach((x) => x.classList.toggle("on", x === b));
-      hint.textContent = hints[kind] || hints.normal;
-    }));
     box.querySelector('[data-act="yes"]').addEventListener("click", submit);
     box.querySelector('[data-act="no"]').addEventListener("click", () => finish(null));
     box.addEventListener("pointerdown", (e) => { if (e.target === box) finish(null); });
     setTimeout(() => { nameEl.focus(); nameEl.select(); }, 30);
   });
-}
-
-
-async function agentDialog() {
-  const cfg = await post("/api/agent/config", {});
-  if (!cfg.ok) return toast("读取接入配置失败");
-  const prompt = "用 m18-console 这个 MCP 帮我做一个 Stream Dock 自制插件：<在这里描述想要的功能>。"
-    + "先调 m18_plugin_api 读开发指南、m18_status 看哪些键空着，写好后绑到空键上，"
-    + "用 m18_press_key / m18_view_keys / m18_plugin_logs 自己测试，有报错就修到能用为止。";
-  const tabs = [
-    { id: "codex", name: "Codex", where: "加到 <code>%USERPROFILE%\\.codex\\config.toml</code> 末尾，然后重开 Codex（命令行 / VS Code 插件 / 桌面版通用）。也可以用命令：",
-      code: cfg.codexToml,
-      extra: `codex mcp add m18-console -- ${[cfg.command, ...cfg.args].map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}` },
-    { id: "dsh", name: "DeepSeek Harness", where: "保存为项目里的 <code>.dsh/mcp.json</code>（需要启用 dsh-project-mcp 插件），或在配置的 mcpServers 里加上这一段：",
-      code: cfg.mcpJson },
-    { id: "json", name: "Claude / Cursor / 其他", where: "支持 MCP 的客户端都用这段标准配置：Claude Desktop 放进 <code>claude_desktop_config.json</code>，Cursor 放进 <code>.cursor/mcp.json</code>，Cline / Cherry Studio 等在 MCP 设置里粘贴。",
-      code: cfg.mcpJson },
-    { id: "chatgpt", name: "ChatGPT", where: "ChatGPT 网页版的连接器只能连公网 HTTPS 服务，<b>连不到你电脑上的控制台</b>。推荐用 <b>Codex</b>（同一个 ChatGPT 账号登录，选第一个页签的配置）。",
-      code: "" },
-  ];
-  const box = document.createElement("div");
-  box.className = "modal";
-  box.innerHTML = `<div class="modal-card agent-card">
-    <div class="modal-head"><h2>接入 AI 智能体（MCP）</h2><button class="seg small" data-x>关闭</button></div>
-    <div class="modal-body">
-      <p class="muted">配好后，AI 可以直接写自制插件、绑到按键、模拟按键测试、看键面截图和日志，自己改到能用为止。
-        控制台没开时会在后台自动启动。共 16 个工具，开发指南：<code>m18_plugin_api</code>。</p>
-      <div class="agent-tabs">${tabs.map((t, i) => `<button class="seg small${i ? "" : " on"}" data-tab="${t.id}">${t.name}</button>`).join("")}</div>
-      ${tabs.map((t, i) => `<div class="agent-pane" data-pane="${t.id}"${i ? " hidden" : ""}>
-        <p>${t.where}</p>
-        ${t.code ? `<div class="agent-code"><pre>${escHtml(t.code)}</pre><button class="seg tiny" data-copy="${t.id}">复制</button></div>` : ""}
-        ${t.extra ? `<div class="agent-code"><pre>${escHtml(t.extra)}</pre><button class="seg tiny" data-copy="${t.id}-extra">复制</button></div>` : ""}
-      </div>`).join("")}
-      <p><b>试试这样说</b>（复制后改掉尖括号里的内容）：</p>
-      <div class="agent-code"><pre class="wrap">${escHtml(prompt)}</pre><button class="seg tiny" data-copy="prompt">复制</button></div>
-      <p class="muted">命令：<code>${escHtml(cfg.command)}</code>${cfg.guide ? ` · 说明文档：<code>${escHtml(cfg.guide)}</code>` : ""}<br>
-        AI 能按键、改按键、运行插件，等于能执行你绑定的程序；只接你信任的客户端。</p>
-    </div>
-  </div>`;
-  document.body.appendChild(box);
-  const texts = { prompt };
-  tabs.forEach((t) => { texts[t.id] = t.code; texts[`${t.id}-extra`] = t.extra; });
-  const close = () => box.remove();
-  box.querySelector("[data-x]").addEventListener("click", close);
-  box.addEventListener("pointerdown", (e) => { if (e.target === box) close(); });
-  box.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
-    box.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b));
-    box.querySelectorAll("[data-pane]").forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.tab; });
-  }));
-  box.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(texts[b.dataset.copy] || "");
-      b.textContent = "已复制";
-      setTimeout(() => { b.textContent = "复制"; }, 1500);
-    } catch (e) { toast("复制失败，请手动选中复制"); }
-  }));
 }
 
 function choiceDialog(message, choices) {
@@ -2206,7 +947,6 @@ async function appsDialog(name, current) {
 
 /* 有未保存的草稿 / 图标预览时切场景，先问一次（预保存模式的最后一道闸） */
 async function pendingDraftsPrompt() {
-  if (window.M18EffectUI && !(await window.M18EffectUI.guard())) return false;
   pruneUnchangedDrafts();
   const keys = [...new Set([...Object.keys(draftsAll).filter((k) => Object.keys(draftsAll[k]).length),
     ...Object.entries(pendingStore).filter(([, value]) => !!value).map(([id]) => id.split("|")[0])])];
@@ -2252,7 +992,7 @@ const draftsFor = (k, create = false) => {
 };
 const draftsCount = (k) => Object.keys(draftsFor(k)).length;
 let sceneNames = [];
-let sceneItems = [];          // 场景列表原始数据（含 sceneType / albumScene）
+let sceneItems = [];          // 场景列表原始数据（含 sceneType）
 let sceneDragEndedAt = 0;     // 拖动排序刚结束，别把这一下当成单击
 let selectedScene = null;     // 列表里选中的场景（编辑区按它决定显示相册还是按键）
 /* 未保存的图标 / 程序 / 图片预览，按「键|触发方式」存（预保存）：
@@ -2271,8 +1011,6 @@ const sendDockPreview = throttle((key, src) => {
 function dockPreviewSrc(info) {
   // 界面里的预览 → 服务端认识的来源（不接受任意路径）
   if (!info) return "";
-  if (info.kind === "plugin") return `plugin:${info.plugin}/${info.index}`;
-  if (info.kind === "icon" && /^(pack|lib|plugin):/.test(info.name || "")) return info.name;
   if (info.kind === "image" && info.name) return `asset:${info.name}`;
   if (info.kind === "program" && info.path) return `program:${info.path}`;
   return "";
@@ -2354,7 +1092,7 @@ function viewToDraft(view) {
   const val = view?.value || "";
   return {
     type: t,
-    value: ["nav", "media", "macro", "scene", "plugin", "window"].includes(t) ? "" : val,
+    value: ["nav", "media", "macro", "scene", "window"].includes(t) ? "" : val,
     nav: t === "nav" ? val : "",
     media: t === "media" ? (spec.action || val) : "",
     macro: t === "macro" ? val : "",
@@ -2387,7 +1125,7 @@ function readFormDraft() {
 // 草稿 → 提交用的 spec；「未绑定」「插件」返回 null
 function specFromDraft(d, key, gesture) {
   const t = d.type;
-  if (t === "none" || t === "plugin") return null;
+  if (t === "none") return null;
   const spec = { key, type: t, gesture };
   const val = (d.value || "").trim();
   if (t === "folder") spec.name = val || "文件夹";
@@ -2427,7 +1165,6 @@ function draftLabel(d) {
   if (t === "window") return `窗口：${d.window}`;
   if (t === "media") return `媒体键：${d.media}`;
   if (t === "macro") return "宏";
-  if (t === "plugin") return "插件动作";
   return val ? `打开：${val}` : t;
 }
 
@@ -2529,9 +1266,8 @@ function fillActionForm(n) {
   const view = gestureView(n, editGesture);
   const d = draft || viewToDraft(view);
   let t = d.type;
-  if (t === "plugin" && editGesture !== "press") t = "none";
   $("#sel-type").value = t;
-  $("#sel-value").value = ["nav", "media", "macro", "scene", "plugin", "window"].includes(t) ? "" : (d.value || "");
+  $("#sel-value").value = ["nav", "media", "macro", "scene", "window"].includes(t) ? "" : (d.value || "");
   $("#sel-macro").value = t === "macro" ? (d.macro || "") : "";
   if (t === "media" && d.media) $("#sel-media").value = d.media;
   if (t === "mouse" && d.mouse) $("#sel-mouse").value = d.mouse;
@@ -2566,58 +1302,21 @@ function keyLayerKind() {
 }
 function refuseLayerImage() {
   if (!keyLayerKind()) return false;
-  toast(`${keyLayerKind() === "album" ? "相册" : "灯效"}场景的屏幕被整屏画面占用：按键只能设动作，不能放图片或图标`, 2200);
+  toast("时钟场景的屏幕被整屏画面占用：按键只能设动作，不能放图片或图标", 2200);
   return true;
 }
 
 function renderEditor() {
   const n = selectedKey;
   const label = $("#sel-label");
-  const effectScene = window.M18EffectUI?.sceneName?.() || "";
-  const pagesEl = $("#effect-pages");
   document.body.classList.toggle("key-layer", !!keyLayerKind());
-  // 灯效场景、没选按键：编辑区换成页面编辑区（布局同相册场景）
-  const fxPages = effectScene && !n;
-  if (pagesEl) pagesEl.hidden = !fxPages;
-  if (fxPages) {
-    $("#editor-body").hidden = true;
-    $("#album-editor").hidden = true;
-    $("#sel-save-top").hidden = true;
-    $("#sel-clear-top").hidden = true;
-    $("#sel-reset-top").hidden = true;
-    label.textContent = `灯效场景：${effectScene}`;
-    window.M18EffectUI.renderPages(effectScene);
-    return;
-  }
-  // 相册场景、没选按键：编辑区换成图片集；选中任意按键（含 1–15 屏幕键）则是按键编辑（只能设动作）
-  const albScene = effectScene || n ? null : activeAlbumScene();
-  syncAlbumBody();
-  const bodyEl = $("#editor-body");
-  const albEl = $("#album-editor");
-  if (albEl) albEl.hidden = !albScene;
-  if (bodyEl) bodyEl.hidden = !!albScene;
-  // 相册场景的页由图片自动分，页数按钮收起来
-  const pageRow = document.querySelector(".page-row");
-  if (pageRow) pageRow.classList.toggle("album-scene", !!activeAlbumScene());
   const saveTop = $("#sel-save-top");
   const clearTop = $("#sel-clear-top");
   const resetTop = $("#sel-reset-top");
-  if (saveTop) saveTop.hidden = !!albScene;
-  if (clearTop) clearTop.hidden = !!albScene;
+  if (saveTop) saveTop.hidden = false;
+  if (clearTop) clearTop.hidden = false;
   // 「还原」只给三个导航键：一键回到 上一页 / 主页 / 下一页，且只保留短按
-  if (resetTop) resetTop.hidden = !!albScene || !(n === 16 || n === 17 || n === 18);
-  if (albScene) {
-    if (label) label.textContent = `相册场景：${albScene}`;
-    bindAlbumSceneEditor();
-    if (albumSceneLoaded !== albScene) {
-      albumSceneLoaded = albScene;
-      const playing = state?.album?.scene === albScene ? state.album : null;
-      renderAlbumEditor(playing || { items: [], index: 0, slideshow: true, interval: 8, transition: "fade" }, albScene);
-      reloadAlbumEditor();
-    }
-    return;
-  }
-  albumSceneLoaded = ""; // 从导航键或普通场景返回时重新确认图片集，补回曾被丢弃的异步响应。
+  if (resetTop) resetTop.hidden = !(n === 16 || n === 17 || n === 18);
   if (!n) {
     label.textContent = "未选中按键";
     $("#sel-action").textContent = "未绑定";
@@ -2642,7 +1341,7 @@ function renderEditor() {
   const isNav = n > 15;
   const layerName = state?.keyLayer?.scene || "";
   label.textContent = layerName
-    ? `${keyLayerKind() === "album" ? "相册" : "灯效"}场景「${layerName}」· 按键 ${n}${isNav ? "（导航键）" : ""} · 只能设动作`
+    ? `时钟场景「${layerName}」· 按键 ${n}${isNav ? "（导航键）" : ""} · 只能设动作`
     : `按键 ${n}${isNav ? "（导航键）" : ""}`;
   const st = state?.keyStyles?.[n] || {};
   const img = state?.keyImages?.[n];
@@ -2658,11 +1357,9 @@ function renderEditor() {
       thumb.innerHTML = `<span class="thumb-hint">导航键无屏幕</span>`;
     } else {
       const parts = [];
-      const plugLive = (state?.keyPlugin?.[n]?.rev || 0) > 0;
-      if (plugLive) parts.push(`<img class="thumb-img" src="/api/key/${n}/live.jpg?v=${Date.now()}" alt="" />`);
-      else if (pend && pend.src) parts.push(`<img class="thumb-img" src="${pend.src}" alt="" />`);
+      if (pend && pend.src) parts.push(`<img class="thumb-img" src="${pend.src}" alt="" />`);
       else if (img) parts.push(`<img class="thumb-img" src="/api/key/${n}/raw?v=${Date.now()}" alt="" />`);
-      const label = plugLive ? "" : (st.text || (img || pend ? "" : String(n)));
+      const label = st.text || (img || pend ? "" : String(n));
       if (label) {
         const tw = thumb.clientWidth || 96;
         const fs = Math.max(6, (st.size ?? 20) * (tw / 64));
@@ -2689,19 +1386,7 @@ function renderEditor() {
   fill("#sel-pos", st.pos || "center");
 
   $("#sel-action").textContent = !act ? "未绑定"
-    : type === "nav" ? `导航：${act}` : type === "plugin" ? act : `打开：${act}`;
-  const plug = state?.keyPlugin?.[n];
-  const plugRow = $("#row-plugin");
-  if (plugRow) {
-    plugRow.hidden = !plug;
-    if (plug) {
-      $("#sel-plugin-status").textContent = {
-        connected: "运行中", starting: "启动中…", idle: "未启动（显示时自动启动）",
-        failed: "启动失败（见 plugin-data\\logs）", unavailable: "插件宿主不可用",
-      }[plug.status] || plug.status;
-      $("#sel-plugin-status").dataset.status = plug.status;
-    }
-  }
+    : type === "nav" ? `导航：${act}` : `打开：${act}`;
   $("#sel-image").textContent = isNav ? "导航键无屏幕"
     : ((img || pend?.src) ? "单独图片 / 动图" : "无（标题 / 编号）");
 
@@ -2713,14 +1398,11 @@ function renderEditor() {
   } else if (curDraft) {
     $("#sel-action").textContent = "短按：未保存的改动";
   }
-  // 拖进来的插件 / 程序：功能行直接显示它，保存后就变成这个行为
-  if (pend && pend.kind === "plugin") $("#sel-action").textContent = `插件：${pend.label || "插件动作"}`;
-  else if (pend && pend.kind === "program") $("#sel-action").textContent = `打开：${pend.name}`;
+  // 拖进来的程序：功能行直接显示它，保存后就变成这个行为
+  if (pend && pend.kind === "program") $("#sel-action").textContent = `打开：${pend.name}`;
 
   let hint = editGesture !== "press"
     ? `${gestureLabel(editGesture)}（${editGesture === "long" ? "按住 0.5 秒" : "0.3 秒内按两下"}）时执行。设置后，短按会在松开${editGesture === "double" ? "约 0.3 秒" : ""}后才触发。`
-    : actType === "plugin"
-    ? "插件动作：按下由插件处理，画面也由插件更新；点「插件设置」配置。改成别的类型即解除绑定。"
     : isNav
       ? "导航键默认：左=上一页，中=主页，右=下一页；也可以改成打开程序、网页或热键。"
       : "拖图片换画面；拖程序 / 快捷方式 / 脚本 / 文件夹绑定动作，按下即打开。";
@@ -2885,15 +1567,6 @@ async function dropWallpaper(dt) {
 
 async function dropOnKey(key, dt) {
   if (!dt) return;
-  // 从左侧图标库拖过来的
-  const iconName = dt.getData?.("application/x-m18-icon");
-  if (iconName) {
-    if (refuseLayerImage()) return;
-    const ok = await post("/api/key/icon", { key, name: iconName });
-    toast(ok.ok ? "图标已应用" : "应用失败", 1200);
-    if (ok.ok) await refreshState();
-    return;
-  }
   // 真实路径要在 drop 事件这一拍就读出来，事件过后 dataTransfer 就空了
   const pathHint = filePathFromDt(dt);
   const items = [...(dt.items || [])];
@@ -3069,8 +1742,6 @@ function applyState(s) {
     ver.textContent = ver.textContent.replace(/ · .*$/, ` · ${s.edition}`);
     ver.title = `数据目录：${s.dataDir}`;
   }
-  if (s.album) renderAlbum(s.album);
-  window.M18EffectUI?.renderState(s.effect || {});
   const wpBtn = $("#wallpaper-toggle");
   if (wpBtn) {
     const on = s.wallpaper?.enabled !== false;
@@ -3260,7 +1931,6 @@ function bindUI() {
     await post("/api/wallpaper/view", patch);
     if (state) state.view = { ...(state.view || {}), ...patch };
     refreshBoard();
-    if (albumState) renderAlbum(albumState);
   }, 220);
   const bindView = (sel, key, fmt) => {
     const el = $(sel);
@@ -3474,8 +2144,6 @@ function bindUI() {
     await refreshState();
   });
 
-  $("#crop-tool").addEventListener("click", () => openCropTool());
-
   $("#wp-reset").addEventListener("click", async () => {
     await post("/api/wallpaper/reset");
     await refreshState();
@@ -3604,13 +2272,9 @@ function bindUI() {
       const list = pendingIconAnyFor(selectedKey).map(([, v]) => v);
       for (const [id] of pendingIconAnyFor(selectedKey)) delete pendingStore[id];
       const p = list.find((v) => v.kind && v.kind !== "none") || list[0];
-      const r = p.kind === "plugin"
-        ? await post("/api/key/plugin", { key: p.key, plugin: p.plugin, index: p.index })
-        : p.kind === "program"
+      const r = p.kind === "program"
         ? await post("/api/key/bind-program", { key: p.key, path: p.path })
-        : p.kind === "image"
-        ? await post("/api/key/image", { key: p.key, file: p.name })
-        : await post("/api/key/icon", { key: p.key, name: p.name });
+        : await post("/api/key/image", { key: p.key, file: p.name });
       if (!r?.ok) {
         toast(r?.error || "应用失败", 2600);
         refreshCells();
@@ -3619,13 +2283,7 @@ function bindUI() {
       }
       hideDockPreview();
       await refreshState();
-      if (p.kind === "plugin" && r.native && r.needsInput) {
-        selectKey(p.key);
-        $("#key-editor")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        toast(`已换成控制台的「${r.label}」动作，请在下方补充内容后再点一次「保存」`, 3400);
-      } else {
-        toast(`按键 ${p.key} 已保存`, 1600);
-      }
+      toast(`按键 ${p.key} 已保存`, 1600);
       appliedPending = true;
     }
     const n = selectedKey;
@@ -3650,7 +2308,6 @@ function bindUI() {
     let madeFolder = false;
     for (const g of todo) {
       const d = draftsFor(selectedKey)[g];
-      if (d.type === "plugin") continue;                 // 插件动作不在这里设置
       const before = gestureView(n, g);
       const spec = specFromDraft(d, n, g);
       if (!spec) {                                       // 「未绑定」= 清掉
@@ -3826,82 +2483,13 @@ function bindUI() {
     if (ok.ok) await refreshState();
   });
 
-  $("#sel-plugin-pi").addEventListener("click", () => {
-    if (selectedKey) openPluginSettings(selectedKey);
-  });
   $("#sel-thumb").addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
     hideKeyMenu();
     showThumbMenu(e.clientX, e.clientY);
   });
-  $("#official-sync").addEventListener("click", async () => {
-    if (state && state.officialReady === false) {
-      toast("这台电脑没装官方 Stream Dock 驱动（或装在别的位置），没有官方资源可同步。"
-        + "自带的图标包、28 个内置插件和默认场景照常能用。", 5200);
-      return;
-    }
-    // 先问同步哪一块：全部 / 场景 / 图标 / 插件
-    const what = await choiceDialog(
-      "从官方 Stream Dock 驱动同步什么？<br><span class='muted'>官方软件里的场景、图标包和插件，可以只挑一部分。</span>",
-      [{ value: "all", label: "全部同步", primary: true },
-       { value: "scenes", label: "只同步场景" },
-       { value: "icons", label: "只同步图标包" },
-       { value: "plugins", label: "只同步插件" }]);
-    if (!what) return;
-
-    let mode = "new";
-    if (what === "all" || what === "scenes") {
-      mode = await choiceDialog("官方场景怎么处理？", [
-        { value: "new", label: "只添加新场景（保留已导入的改动）", primary: true },
-        { value: "all", label: "全部重新导入（覆盖已导入的官方场景）" }]);
-      if (!mode) return;
-      if (mode === "all" && !(await confirmDialog("已导入的官方场景里你改过的按键会被覆盖，继续？"))) return;
-    }
-
-    let withPlugins = false;
-    if (what === "all" || what === "plugins") {
-      withPlugins = await confirmDialog(
-        "把官方插件（含 Node 运行环境，约 500 MB）复制到本地？<br>"
-        + "<span class='muted'>复制后即使卸载官方 Stream Dock 软件，插件也能继续使用。</span>");
-      if (!withPlugins && what === "plugins") return;        // 只同步插件 = 复制插件，拒绝就什么都不做
-    }
-
-    const wantScenes = what === "all" || what === "scenes";
-    const wantIcons = what === "all" || what === "icons";
-    toast(withPlugins ? "正在同步并备份插件，可能要一两分钟…" : "正在同步官方资源…", 2500);
-    const r = await post("/api/official/sync", {
-      mode, scenes: wantScenes, icons: wantIcons, plugins: withPlugins,
-    });
-    if (r.ok === false) {
-      toast(r.reason || "同步失败：没有找到官方驱动", 5200);
-      return;
-    }
-    iconPacks = null;
-    pluginItems = null;
-    await loadIcons(true);
-    await loadPlugins(true);
-    await window.m18ReloadScenes?.();
-    await refreshState();
-    const parts = [];
-    if (wantScenes) parts.push(`场景 ${(r.scenes || []).length} 个（${mode === "all" ? "重导" : "新增"}）`);
-    if (wantIcons) parts.push(`图标包 ${r.packs ?? 0} 个（${r.icons ?? 0} 个图标）`);
-    if (withPlugins) parts.push(`备份插件 ${r.mirroredPlugins ?? 0} 个`);
-    toast("同步完成：" + (parts.join(" · ") || "没有变化"), 4200);
-  });
-  let searchTimer = null;
-  $("#icon-search").addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { loadIcons(); loadPlugins(); }, 160);
-  });
   bindSidebar();
-  bindCustomLab();
-  loadIcons();
-  loadLibrary();
-  bindLibrary();
-  bindLibraryDrop();
-  bindLibraryMenu();
-  loadPlugins();
 
   let sceneMenuEl = null;
   const ensureSceneMenu = () => {
@@ -3922,11 +2510,6 @@ function bindUI() {
         renderScenes(r.items || []);
         return;
       }
-      if (act === "album-edit") {
-        window.m18ShowStandbyTab?.("album");
-        document.querySelector("#standby-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
-      }
       if (act === "rename") {
         startInlineRename(name, custom);
       } else if (act === "export") {
@@ -3938,7 +2521,7 @@ function bindUI() {
         a.download = r.filename;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-        toast(`已导出「${name}」（${r.images} 张图片${r.plugins ? `、${r.plugins} 个自制插件` : ""}）`, 2600);
+        toast(`已导出「${name}」（${r.images} 张图片）`, 2600);
       } else if (act === "dup") {
         const r = await post("/api/scenes", { duplicate: name });
         toast(r.ok ? "已复制场景" : "复制失败", 1500);
@@ -3959,16 +2542,16 @@ function bindUI() {
     });
     return sceneMenuEl;
   };
-  const showSceneMenu = (x, y, name, custom, album, muted) => {
+  const showSceneMenu = (x, y, name, custom, muted) => {
     const menu = ensureSceneMenu();
     menu.dataset.name = name;
     menu.dataset.custom = custom ? "1" : "0";
-    menu.innerHTML = (album ? `<button data-act="album-edit">编辑相册…</button>` : `<button data-act="rename">重命名</button>`
+    menu.innerHTML = `<button data-act="rename">重命名</button>`
       + `<button data-act="dup">复制场景</button>`
-      + `<button data-act="export">导出场景…</button>`)
+      + `<button data-act="export">导出场景…</button>`
       + `<button data-act="mute">${muted ? "启用" : "停用（切换时跳过）"}</button>`
-      + (custom || album ? "" : `<button data-act="apps">关联程序…</button>`)
-      + (custom || album ? "" : `<button data-act="del">删除</button>`);
+      + (custom ? "" : `<button data-act="apps">关联程序…</button>`)
+      + (custom ? "" : `<button data-act="del">删除</button>`);
     menu.dataset.muted = muted ? "1" : "0";
     menu.hidden = false;
     menu.style.left = `${Math.min(x, window.innerWidth - 120)}px`;
@@ -4021,7 +2604,6 @@ function bindUI() {
     const box = $("#scene-list");
     if (!box) return;
     sceneItems = items;
-    window.M18EffectUI?.renderLibrary(items);
     box.innerHTML = items.length
       ? items.map((it) => {
         const name = typeof it === "string" ? it : it.name;
@@ -4029,14 +2611,11 @@ function bindUI() {
         const custom = typeof it === "string" ? false : it.custom;
         const isOfficial = typeof it === "string" ? false : it.official;
         const picked = selectedScene === name;
-        const album = !!it.album;
-        const albumScene = !!it.albumScene;
         return `<div class="row scene-row${active ? " active" : ""}${custom ? " custom" : ""}${isOfficial ? " official" : ""}`
-          + `${album ? " album" : ""}${albumScene ? " album-scene" : ""}${it.muted ? " muted" : ""}${picked ? " picked" : ""}"`
-          + ` data-name="${escHtml(name)}" data-custom="${custom ? 1 : 0}" data-album="${album ? 1 : 0}"`
-          + ` data-album-scene="${albumScene ? 1 : 0}">`
-          + `<b title="${albumScene ? "相册场景：整屏轮播图片（拖动可调整顺序）" : album ? "整屏相册幻灯片（不可删除）" : isOfficial ? "来自官方驱动的场景" : "拖动可调整顺序"}">`
-          + `${it.sceneType === "effect" ? "✦ " : ""}${escHtml(name)}${album ? `<em>${it.count || 0}</em>` : ""}</b>`
+          + `${it.muted ? " muted" : ""}${picked ? " picked" : ""}"`
+          + ` data-name="${escHtml(name)}" data-custom="${custom ? 1 : 0}">`
+          + `<b title="${isOfficial ? "内置场景" : "拖动可调整顺序"}">`
+          + `${it.sceneType === "effect" ? "✦ " : ""}${escHtml(name)}</b>`
           + ((it.apps || []).length ? `<small class="scene-apps" title="前台切到这些程序时自动切换">⇢ ${escHtml(it.apps.join(", "))}</small>` : "")
           + `<span class="scene-ops">${active ? "使用中" : ""}`
           + `<button class="scene-mute${it.muted ? "" : " on"}" data-mute="${escHtml(name)}" title="${it.muted ? "已停用：「下一场景」和关联程序都会跳过它（点击启用）" : "启用中（点击停用，切换场景时跳过）"}"><span></span></button></span>`
@@ -4055,28 +2634,6 @@ function bindUI() {
       row.addEventListener("click", async () => {
         if (Date.now() - sceneDragEndedAt < 450) return;        // 刚拖过排序
         if (row.querySelector(".scene-rename")) return;      // 正在改名
-        if (row.dataset.album === "1") {
-          // 相册场景：先选中并把编辑区换成图片编辑区（空相册也能直接拖图进去），再看要不要播。
-          if (!(await pendingDraftsPrompt())) return;
-          selectedScene = name;
-          renderEditor();
-          if (row.classList.contains("active")) {
-            toast(`「${name}」已经是当前场景`, 1800);
-            return;
-          }
-          const r = await post("/api/scenes", { apply: name });
-          if (!r.ok) {
-            // 切换失败也保持编辑区打开，让用户能往里加图片
-            renderScenes(r.items || []);
-            return toast(r.reason || "相册场景切不过去", 2600);
-          }
-          renderScenes(r.items || []);
-          renderEditor();
-          forceBoardReload();
-          toast(`已切换到相册场景「${name}」`, 1800);
-          await refreshState();
-          return;
-        }
         if (!(await pendingDraftsPrompt())) return;
         selectedScene = name;
         renderEditor();
@@ -4098,7 +2655,6 @@ function bindUI() {
         e.preventDefault();
         e.stopPropagation();
         showSceneMenu(e.clientX, e.clientY, name, row.dataset.custom === "1",
-          row.dataset.album === "1" && row.dataset.albumScene !== "1",
           row.classList.contains("muted"));
       });
 
@@ -4176,7 +2732,7 @@ function bindUI() {
     selectedScene = r.name;
     renderScenes(r.items || []);
     sceneNames = (r.items || []).map((i) => i.name);
-    toast(`已导入「${r.name}」（${r.images} 张图片${r.plugins ? `、${r.plugins} 个自制插件` : ""}），单击即可切换`, 3000);
+    toast(`已导入「${r.name}」（${r.images} 张图片），单击即可切换`, 3000);
   };
   $("#scene-import").addEventListener("click", () => $("#scene-import-file").click());
   $("#scene-import-file").addEventListener("change", (e) => {
@@ -4205,8 +2761,8 @@ function bindUI() {
     await refreshState();
     await reloadScenes();
     renderEditor();
-    toast(pick.kind === "album"
-      ? `已新建相册场景「${pick.name}」：在编辑区里拖入图片`
+    toast(pick.kind === "effect"
+      ? `已新建时钟场景「${pick.name}」`
       : `已新建场景「${pick.name}」`, 2600);
   });
   $("#scene-del-btn").addEventListener("click", async () => {
@@ -4218,10 +2774,10 @@ function bindUI() {
     const items = (await post("/api/scenes", {})).items || [];
     const target = items.find((i) => i.name === name);
     if (target?.custom || target?.builtin) {
-      toast(target.builtin ? "内置相册不能删除" : "自定义场景不能删除", 1600);
+      toast("自定义场景不能删除", 1600);
       return;
     }
-    if (!(await confirmDialog(`删除场景「${escHtml(name)}」？${target?.albumScene ? "<br>里面的图片文件不会被删掉。" : ""}`))) return;
+    if (!(await confirmDialog(`删除场景「${escHtml(name)}」？`))) return;
     const r = await post("/api/scenes", { delete: name });
     selectedScene = null;
     renderScenes(r.items || []);
@@ -4305,446 +2861,6 @@ function bindUI() {
 }
 
 /* ------------------------------------------------------------------ 相册 */
-let albumState = null;
-let albumSig = "";
-let albumListSig = "";
-
-function albumVisualVersion(a, scene = "") {
-  return encodeURIComponent(JSON.stringify([scene, a.items, a.index, a.fit, KEY_GAP,
-    state?.view, state?.standbyBrightness, state?.rotation ?? 0]));
-}
-
-function renderAlbum(a) {
-  if (a && state) state.album = a;   // 相册消息是「最新事实」，先写进 state 再判断 body 类
-  syncAlbumBody();
-  if (a && a.scene) {
-    // 相册场景播放中：只更新「按键编辑」里的图片区和键盘预览，待机相册的卡片只同步数字
-    if (a.scene === activeAlbumScene()) renderAlbumEditor(a, a.scene);
-    if (a.standby) {
-      $("#album-count").textContent = String(a.standby.items);
-      $("#album-interval").value = a.standby.interval;
-      $("#album-interval-val").textContent = `${a.standby.interval} 秒`;
-      setSwitch($("#album-slideshow"), a.standby.slideshow);
-      const sp = $("#album-preview");
-      if (a.standby.items && sp) {
-        const src = `/api/album/raw/${a.standby.index || 0}?v=${encodeURIComponent(JSON.stringify(a.standby))}`;
-        if (sp.getAttribute("src") !== src) sp.src = src;
-        sp.hidden = false;
-        $("#album-empty").hidden = true;
-      }
-    }
-    const board = document.querySelector(".ring-board");
-    if (board) {
-      board.classList.add("album-on");
-      // 空相册显示整屏黑；有图使用按设备键位拼出的动态精灵。
-      const url = (a.items || []).length
-        ? `url("/api/album/canvas.gif?scene=${encodeURIComponent(a.scene)}&index=${a.index || 0}&v=${albumVisualVersion(a, a.scene)}")`
-        : "linear-gradient(rgb(0, 0, 0), rgb(0, 0, 0))";
-      document.querySelectorAll(".ring-board .cell").forEach((cell) => {
-        const n = Number(cell.dataset.key);
-        const col = (n - 1) % 5, row = 2 - Math.floor((n - 1) / 5);
-        cell.style.setProperty("--album", url);
-        cell.style.setProperty("--album-pos", `${col * 25}% ${row * 50}%`);
-      });
-    }
-    return;
-  }
-  albumState = a;
-  const items = a.items || [];
-  $("#album-count").textContent = String(items.length);
-  const play = $("#album-play");
-  play.textContent = a.active ? "■ 停止播放" : "▶ 立即播放";
-  play.classList.toggle("on", !!a.active);
-  play.disabled = !items.length;
-  $("#album-live").hidden = !a.active;
-  setSwitch($("#album-slideshow"), a.slideshow);
-  $("#album-interval").value = a.interval;
-  $("#album-interval-val").textContent = `${a.interval} 秒`;
-  document.querySelectorAll("#album-transition [data-tr]").forEach((b) => b.classList.toggle("on", b.dataset.tr === a.transition));
-  document.querySelectorAll("#standby-source [data-src]").forEach((b) => b.classList.toggle("on", b.dataset.src === (a.source || "wallpaper")));
-  const prev = $("#album-preview");
-  const v = state?.view || {};
-  const sig = `${items.join("|")}#${a.index}#${v.fit}#${v.zoom}#${state?.standbyBrightness}#${state?.rotation ?? 0}`;
-  if (sig !== albumSig) {
-    albumSig = sig;
-    if (items.length) {
-      prev.src = `/api/album/raw/${a.index || 0}?v=${Date.now()}`;
-      prev.hidden = false;
-    } else {
-      prev.hidden = true;
-      prev.removeAttribute("src");
-    }
-    $("#album-empty").hidden = !!items.length;
-  }
-  // 换一张图只更新选中态，不拆掉整个缩略图列表、重启所有 GIF。
-  const listSig = JSON.stringify(items);
-  if (listSig !== albumListSig) {
-    albumListSig = listSig;
-    $("#album-strip").innerHTML = items.map((name, i) => `<div class="album-thumb${i === a.index ? " on" : ""}" data-i="${i}" draggable="true" title="单击：显示这张　拖动：调整顺序">
-      <img src="/api/album/raw/${i}?n=${encodeURIComponent(name)}" alt="" /><button class="album-del" data-del="${i}" title="移除">×</button></div>`).join("");
-  }
-  document.querySelectorAll("#album-strip .album-thumb").forEach((t) => t.classList.toggle("on", Number(t.dataset.i) === a.index));
-  // 播放中：控制台键盘上也显示相册画面（和设备一致）
-  const board = document.querySelector(".ring-board");
-  if (board) {
-    board.classList.toggle("album-on", !!a.active);
-    const url = a.active && items.length ? `url("/api/album/canvas.gif?index=${a.index || 0}&v=${albumVisualVersion(a)}")`
-      : (a.active ? "linear-gradient(rgb(0, 0, 0), rgb(0, 0, 0))" : "");
-    document.querySelectorAll(".ring-board .cell").forEach((cell) => {
-      const n = Number(cell.dataset.key);
-      const col = (n - 1) % 5, row = 2 - Math.floor((n - 1) / 5);
-      cell.style.setProperty("--album", url || "none");
-      cell.style.setProperty("--album-pos", `${col * 25}% ${row * 50}%`);
-    });
-  }
-}
-
-async function albumAddFiles(files) {
-  const list = [...files].filter((f) => /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
-  if (!list.length) return toast("请拖入图片文件", 1600);
-  toast(`正在加入 ${list.length} 张图片…`, 1500);
-  const ups = [];
-  for (const f of list) {
-    try { ups.push((await upload(f)).file); } catch (e) { toast(`${f.name}：${e.message}`, 2000); }
-  }
-  if (!ups.length) return;
-  const r = await post("/api/album/add", { files: ups });
-  renderAlbum(r);
-  toast(r.ok ? `已加入 ${ups.length} 张` : "加入失败", 1400);
-}
-
-function bindAlbum() {
-  const view = $("#album-view");
-  view.addEventListener("click", () => $("#album-file").click());
-  $("#album-add").addEventListener("click", () => $("#album-file").click());
-  const showTab = (tab) => {
-    document.querySelectorAll("#standby-tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-    document.querySelectorAll("#standby-card .sb-pane").forEach((p) => { p.hidden = p.dataset.pane !== tab; });
-    try { localStorage.setItem("m18.standbyTab", tab); } catch (_) { /* ignore */ }
-  };
-  document.querySelectorAll("#standby-tabs [data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
-  try { showTab(localStorage.getItem("m18.standbyTab") || "wallpaper"); } catch (_) { showTab("wallpaper"); }
-  window.m18ShowStandbyTab = showTab;
-  document.querySelectorAll("#standby-source [data-src]").forEach((b) => b.addEventListener("click", async () => {
-    if (b.dataset.src === "album" && !(albumState?.items || []).length) {
-      showTab("album");
-      return toast("幻灯片还是空的，先添加几张图片", 1800);
-    }
-    renderAlbum(await post("/api/album/settings", { source: b.dataset.src }));
-    toast(b.dataset.src === "album" ? "闲置后播放幻灯片" : "闲置后显示壁纸", 1400);
-  }));
-  $("#album-file").addEventListener("change", (e) => {
-    const files = e.target.files;
-    if (files?.length) albumAddFiles(files);
-    e.target.value = "";
-  });
-  const card = $("#album-card");
-  // 拖到「幻灯片」页签上也能直接加图
-  const tabBtn = document.querySelector('#standby-tabs [data-tab="album"]');
-  tabBtn.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); showTab("album"); } });
-  card.addEventListener("dragover", (e) => {
-    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    view.classList.add("drop-hot");
-  });
-  card.addEventListener("dragleave", (e) => { if (!card.contains(e.relatedTarget)) view.classList.remove("drop-hot"); });
-  card.addEventListener("drop", (e) => {
-    if (!e.dataTransfer?.files?.length) return;
-    e.preventDefault();
-    e.stopPropagation();
-    view.classList.remove("drop-hot");
-    albumAddFiles(e.dataTransfer.files);
-  });
-  $("#album-play").addEventListener("click", async () => {
-    const r = await post(albumState?.active ? "/api/album/stop" : "/api/album/play", {});
-    renderAlbum(r);
-    if (!r.ok && !albumState?.active) toast("先加几张图片", 1400);
-  });
-  const strip = $("#album-strip");
-  strip.addEventListener("click", async (e) => {
-    const del = e.target.closest("[data-del]");
-    if (del) {
-      e.stopPropagation();
-      renderAlbum(await post("/api/album/remove", { index: Number(del.dataset.del) }));
-      return;
-    }
-    const t = e.target.closest(".album-thumb");
-    if (!t) return;
-    const i = Number(t.dataset.i);
-    renderAlbum(await post(albumState?.active ? "/api/album/goto" : "/api/album/play", { index: i }));
-  });
-  let dragFrom = -1;
-  strip.addEventListener("dragstart", (e) => {
-    const t = e.target.closest(".album-thumb");
-    if (!t) return;
-    dragFrom = Number(t.dataset.i);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", "album");
-  });
-  strip.addEventListener("dragover", (e) => { if (dragFrom >= 0) { e.preventDefault(); e.stopPropagation(); } });
-  strip.addEventListener("drop", async (e) => {
-    const t = e.target.closest(".album-thumb");
-    if (dragFrom < 0 || !t) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const to = Number(t.dataset.i);
-    const from = dragFrom;
-    dragFrom = -1;
-    if (from !== to) renderAlbum(await post("/api/album/move", { from, to }));
-  });
-  strip.addEventListener("dragend", () => { dragFrom = -1; });
-  $("#album-slideshow").addEventListener("click", async () => {
-    renderAlbum(await post("/api/album/settings", { slideshow: !albumState?.slideshow }));
-  });
-  const pushInterval = throttle((v) => post("/api/album/settings", { interval: v }), 300);
-  $("#album-interval").addEventListener("input", (e) => {
-    $("#album-interval-val").textContent = `${e.target.value} 秒`;
-    if (albumState) albumState.interval = Number(e.target.value);
-    pushInterval(Number(e.target.value));
-  });
-  document.querySelectorAll("#album-transition [data-tr]").forEach((b) => b.addEventListener("click", async () => {
-    renderAlbum(await post("/api/album/settings", { transition: b.dataset.tr }));
-  }));
-
-}
-
-/* ===== 相册场景：编辑区里的图片集（和「待机画面 → 幻灯片」同一套操作） ===== */
-let albumSceneState = null;
-let albumSceneSig = "";
-let albumSceneListSig = "";
-let albumSceneLoaded = "";
-
-function activeAlbumScene() {
-  const name = selectedScene || state?.album?.scene || state?.activeScene || "";
-  const it = (sceneItems || []).find((i) => i.name === name);
-  if (it) return it.sceneType === "album" && !it.builtin ? name : "";
-  // 首次加载时场景列表可能还没回来；状态中的 scene 已经能确认是相册场景。
-  return name && state?.album?.scene === name ? name : "";
-}
-
-/* 相册场景时给 body 挂个类：导航键显示 ◀ ⌂ ▶、翻页按钮收起。
-   跟的是「现在设备上放的是不是相册场景」，不是左边列表点了谁，
-   这样任何一次状态刷新都不会把类冲掉，切回普通场景也会自动去掉。 */
-function syncAlbumBody() {
-  const alb = state?.album || {};
-  const applied = (alb.active && alb.scene) || (state?.activeScene || "");
-  const name = applied || selectedScene || "";
-  const it = (sceneItems || []).find((i) => i.name === name);
-  const isAlbum = it ? it.sceneType === "album" && !it.builtin : !!(name && alb.active && alb.scene === name);
-  document.body.classList.toggle("album-scene", isAlbum);
-}
-
-function renderAlbumEditor(a, name = activeAlbumScene()) {
-  if (!name || !$("#as-name")) return;
-  albumSceneState = a;
-  const items = a.items || [];
-  $("#sel-label").textContent = `相册场景：${name}`;
-  $("#as-name").textContent = name;
-  $("#as-count").textContent = `${items.length} 张`;
-  const del = $("#as-del");
-  if (del) del.disabled = !items.length;
-  $("#as-live").hidden = !a.active;
-  setSwitch($("#as-slideshow"), a.slideshow);
-  $("#as-interval").value = a.interval;
-  $("#as-interval-val").textContent = `${a.interval} 秒`;
-  document.querySelectorAll("#as-transition [data-tr]").forEach((b) => {
-    b.classList.toggle("on", b.dataset.tr === a.transition);
-  });
-  document.querySelectorAll("#as-fit [data-fit]").forEach((b) => {
-    b.classList.toggle("on", b.dataset.fit === (a.fit || "cover"));
-  });
-  const sig = `${name}|${items.join("|")}#${a.index}`;
-  if (sig === albumSceneSig) {
-    document.querySelectorAll("#as-strip .album-thumb").forEach((t) => {
-      t.classList.toggle("on", Number(t.dataset.i) === a.index);
-    });
-    return;
-  }
-  albumSceneSig = sig;
-  const prev = $("#as-preview");
-  if (items.length) {
-    // 动图原文件直通：浏览器自己会播，和 Dock 一致（cover 效果由 CSS object-fit 出）
-    prev.src = `/api/album/raw/${a.index || 0}?scene=${encodeURIComponent(name)}&v=${Date.now()}`;
-    prev.hidden = false;
-  } else {
-    prev.hidden = true;
-    prev.removeAttribute("src");
-  }
-  $("#as-empty").hidden = !!items.length;
-  const listSig = JSON.stringify([name, items]);
-  if (listSig !== albumSceneListSig) {
-    albumSceneListSig = listSig;
-    const q = encodeURIComponent(name);
-    $("#as-strip").innerHTML = items.map((n, i) => `<div class="album-thumb${i === a.index ? " on" : ""}"`
-      + ` data-i="${i}" draggable="true" title="单击：显示这张　拖动：调整顺序">`
-      + `<img src="/api/album/raw/${i}?scene=${q}&n=${encodeURIComponent(n)}" alt="" />`
-      + `<button class="album-del" data-del="${i}" title="移除">×</button></div>`).join("");
-  }
-  document.querySelectorAll("#as-strip .album-thumb").forEach((t) => {
-    t.classList.toggle("on", Number(t.dataset.i) === a.index);
-  });
-}
-
-let albumEditorReloadSeq = 0;
-async function reloadAlbumEditor() {
-  const name = activeAlbumScene();
-  if (!name) return;
-  const seq = ++albumEditorReloadSeq;
-  const a = await post("/api/album", { scene: name });
-  // 换了场景、改选导航键或已有更新的请求时，旧响应不能覆盖当前编辑区。
-  if (seq !== albumEditorReloadSeq || activeAlbumScene() !== name || selectedKey > 15 || a.ok === false) return;
-  renderAlbumEditor(a, name);
-}
-
-async function albumSceneAddFiles(files) {
-  const name = activeAlbumScene();
-  if (!name) return;
-  const list = [...files].filter((f) => /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name));
-  if (!list.length) return toast("请拖入图片文件", 1600);
-  toast(`正在加入 ${list.length} 张图片…`, 1500);
-  const ups = [];
-  for (const f of list) {
-    try { ups.push((await upload(f)).file); } catch (e) { toast(`${f.name}：${e.message}`, 2000); }
-  }
-  if (!ups.length) return;
-  const r = await post("/api/album/add", { files: ups, scene: name });
-  albumSceneSig = "";
-  renderAlbumEditor(r, name);
-  toast(r.ok ? `已加入 ${ups.length} 张` : "加入失败", 1400);
-  window.m18ReloadScenes?.();
-}
-
-function bindAlbumSceneEditor() {
-  if (!$("#as-view") || $("#as-view").dataset.bound) return;
-  $("#as-view").dataset.bound = "1";
-  const view = $("#as-view");
-  view.addEventListener("click", () => $("#as-file").click());
-  $("#as-add").addEventListener("click", () => $("#as-file").click());
-  $("#as-file").addEventListener("change", (e) => {
-    if (e.target.files?.length) albumSceneAddFiles(e.target.files);
-    e.target.value = "";
-  });
-  let depth = 0;
-  view.addEventListener("dragenter", (e) => {
-    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
-    depth += 1;
-    view.classList.add("drop-hot");
-  });
-  view.addEventListener("dragleave", () => {
-    depth = Math.max(0, depth - 1);
-    if (!depth) view.classList.remove("drop-hot");
-  });
-  view.addEventListener("dragover", (e) => {
-    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  view.addEventListener("drop", (e) => {
-    if (!e.dataTransfer?.files?.length) return;
-    e.preventDefault();
-    e.stopPropagation();
-    depth = 0;
-    view.classList.remove("drop-hot");
-    albumSceneAddFiles(e.dataTransfer.files);
-  });
-  $("#as-del").addEventListener("click", async () => {
-    const name = activeAlbumScene();
-    if (!name) return;
-    const a = albumSceneState || {};
-    const items = a.items || [];
-    if (!items.length) return toast("这个相册场景里还没有图片", 1600);
-    const idx = Number(a.index || 0);
-    const ok = await confirmDialog(`删除预览框里的这张图片？<br><span class="muted">只从这个相册场景里移除，文件本身还留在上传目录里。</span>`);
-    if (!ok) return;
-    albumSceneSig = "";
-    renderAlbumEditor(await post("/api/album/remove", { index: idx, scene: name }), name);
-    window.m18ReloadScenes?.();
-    toast("已删除这张图片", 1400);
-  });
-  const strip = $("#as-strip");
-  strip.addEventListener("click", async (e) => {
-    const name = activeAlbumScene();
-    if (!name) return;
-    const del = e.target.closest("[data-del]");
-    if (del) {
-      e.stopPropagation();
-      albumSceneSig = "";
-      renderAlbumEditor(await post("/api/album/remove", { index: Number(del.dataset.del), scene: name }), name);
-      window.m18ReloadScenes?.();
-      return;
-    }
-    const t = e.target.closest(".album-thumb");
-    if (!t) return;
-    const i = Number(t.dataset.i);
-    if (albumSceneState?.active) {
-      await post("/api/album/goto", { index: i });
-      albumSceneSig = "";
-      renderAlbumEditor(await post("/api/album", { scene: name }), name);
-    } else {
-      albumSceneSig = "";
-      renderAlbumEditor({ ...(albumSceneState || {}), index: i }, name);
-    }
-  });
-  let from = -1;
-  strip.addEventListener("dragstart", (e) => {
-    const t = e.target.closest(".album-thumb");
-    if (!t) return;
-    from = Number(t.dataset.i);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", "album-scene");
-  });
-  strip.addEventListener("dragover", (e) => { if (from >= 0) { e.preventDefault(); e.stopPropagation(); } });
-  strip.addEventListener("drop", async (e) => {
-    const t = e.target.closest(".album-thumb");
-    if (from < 0 || !t) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const to = Number(t.dataset.i);
-    const src = from;
-    from = -1;
-    const name = activeAlbumScene();
-    if (!name || src === to) return;
-    albumSceneSig = "";
-    renderAlbumEditor(await post("/api/album/move", { from: src, to, scene: name }), name);
-    window.m18ReloadScenes?.();
-  });
-  strip.addEventListener("dragend", () => { from = -1; });
-  $("#as-slideshow").addEventListener("click", async () => {
-    const name = activeAlbumScene();
-    if (!name) return;
-    renderAlbumEditor(await post("/api/album/settings", { scene: name, slideshow: !albumSceneState?.slideshow }), name);
-  });
-  const pushInterval = throttle((v) => {
-    const name = activeAlbumScene();
-    if (name) post("/api/album/settings", { scene: name, interval: v });
-  }, 300);
-  $("#as-interval").addEventListener("input", (e) => {
-    const v = Number(e.target.value);
-    $("#as-interval-val").textContent = `${v} 秒`;
-    if (albumSceneState) albumSceneState.interval = v;
-    pushInterval(v);
-  });
-  document.querySelectorAll("#as-transition [data-tr]").forEach((b) => b.addEventListener("click", async () => {
-    const name = activeAlbumScene();
-    if (!name) return;
-    renderAlbumEditor(await post("/api/album/settings", { scene: name, transition: b.dataset.tr }), name);
-  }));
-  document.querySelectorAll("#as-fit [data-fit]").forEach((b) => b.addEventListener("click", async () => {
-    const name = activeAlbumScene();
-    if (!name) return;
-    albumSceneSig = "";
-    renderAlbumEditor(await post("/api/album/settings", { scene: name, fit: b.dataset.fit }), name);
-  }));
-}
-
-function refreshAlbumPreview(name) {
-  const prev = $("#as-preview");
-  if (!prev || prev.hidden || !name) return;
-  prev.src = `/api/album/raw/${(albumSceneState?.index) || 0}?scene=${encodeURIComponent(name)}&v=${Date.now()}`;
-}
-
-
 function bindDeselect() {
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !selectedKey) return;
@@ -4769,8 +2885,6 @@ function restartGifAnim(msg) {
   for (const k of (msg && msg.keys) || []) {
     bump(document.querySelector(`.cell[data-key="${k}"] .cell-img`));
   }
-  // 图标库是独立的预览时间轴。Dock 的重播不能重设图库地址：
-  // 每张图加载完成的时刻不同，换地址反而会打散裁图包的相位。
 }
 
 function connectEvents() {
@@ -4794,25 +2908,9 @@ function connectEvents() {
       toast(`导航：${msg.name}`, 1200);
     } else if (msg.type === "page") {
       refreshState();
-    } else if (msg.type === "pluginlog") {
-      if (msg.plugin === cpCurrent.id) cpLog(msg.message, /错误|出错|失败/.test(msg.message) ? "err" : "");
-    } else if (msg.type === "keyvisual") {
-      const p = state?.keyPlugin?.[msg.key];
-      if (p) {
-        p.rev = msg.rev;
-        refreshCells();
-        if (selectedKey === msg.key) {
-          const ti = $("#sel-thumb .thumb-img");
-          if (ti) ti.src = `/api/key/${msg.key}/live.jpg?v=${msg.rev}`;
-          else renderEditor();
-        }
-      } else {
-        refreshState();
-      }
     } else if (msg.type === "scene") {
       if (!msg.quiet) toast(msg.ok ? `场景：${msg.name}` : "切换场景失败", 1400);
       refreshState();
-      window.m18ReloadScenes?.();
     } else if (msg.type === "status") {
       // 息屏 / 唤醒：先把屏幕开关立刻改对，再整体刷新
       if (typeof msg.screenOff === "boolean") {
@@ -4822,24 +2920,14 @@ function connectEvents() {
       refreshState();
     } else if (msg.type === "notice") {
       toast(msg.text || "", msg.ms || 4000);
-    } else if (msg.type === "library") {
-      libraryItems = msg.items || [];
-      renderLibrary();
     } else if (msg.type === "effect") {
       if (state) state.effect = msg.effect || msg;
-      window.M18EffectUI?.renderState(msg.effect || msg);
       renderEditor();
-    } else if (msg.type === "effectlibrary" || msg.type === "effectscene") {
-      window.M18EffectUI?.onMessage?.(msg);
-      window.m18ReloadScenes?.();
     } else if (msg.type === "lighting") {
       if (state) state.lighting = { ...(state.lighting || {}), ...(msg.lighting || {}) };
       applyLighting(msg.lighting);
     } else if (msg.type === "gif") {
       restartGifAnim(msg);
-    } else if (msg.type === "album") {
-      renderAlbum(msg);
-      window.m18ReloadScenes?.();
     }
   };
   es.onopen = () => {
@@ -4864,7 +2952,6 @@ async function boot() {
       history.replaceState(null, "", location.pathname);
     }
   } catch (_) { /* ignore */ }
-  bindAlbum();
   bindDeselect();
   hardenBrowser();
   buildBoard();
@@ -4873,7 +2960,6 @@ async function boot() {
   buildSwatches();
   bindRingPainting();
   bindUI();
-  window.M18EffectUI?.init();
   applyRotation();
   try {
     const [initialState] = await Promise.all([fetchState(), window.m18ReloadScenes?.()]);

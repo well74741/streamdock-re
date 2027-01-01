@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import official
 
 
 
@@ -97,50 +96,12 @@ LIB_THUMB_DIR = os.path.join(DATA_DIR, "cache", "lib-thumb")  # 相册缩略图�
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
 _STILL_CACHE: dict = {}                                     # 动图缩略图首帧缓存：(路径, mtime) -> PNG 字节
 SCENE_DIR = os.path.join(DATA_DIR, "scenes")
-def _find_sd_root() -> str:
-    """定位官方 Stream Dock 安装目录（图标库 / 插件索引用）。
-
-    优先级：环境变量 M18_SD_ROOT → 各盘常见安装位置。config.json 的
-    officialRoot 会在加载配置时再覆盖一次。找不到时返回第一个候选（相关功能为空列表）。
-    """
-    env = os.environ.get("M18_SD_ROOT", "")
-    if env and os.path.isdir(env):
-        return env
-    candidates = []
-    for drive in "CDEFG":
-        for base in ("Program Files", "Program Files (x86)"):
-            candidates.append(rf"{drive}:\{base}\Stream Dock")
-            candidates.append(rf"{drive}:\{base}\StreamDock")
-            candidates.append(rf"{drive}:\{base}\HotSpot\StreamDock")
-    for path in candidates:
-        if os.path.isfile(os.path.join(path, "StreamDock.exe")):
-            return path
-    return candidates[0]
-
-
-SD_ROOT = _find_sd_root()
-if os.environ.get("M18_NO_OFFICIAL"):
-    # 模拟「这台电脑没装官方驱动」（测试用）：官方安装目录和数据目录都当不存在
-    SD_ROOT = os.path.join(os.environ.get("TEMP", "C:\\"), "m18-no-official")
-    official.SD_DATA = os.path.join(SD_ROOT, "data")
 WALLPAPER = os.path.join(HERE, "assets", "wallpaper.jpg")
 WS_SDK_EXE = os.environ.get("M18_WS_SDK") or os.path.normpath(
     os.path.join(APP_DIR, "ws-sdk", "StreamDockWebsocketSDK.exe"))
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 UPLOAD_DIR = os.path.join(DATA_DIR, "assets", "uploads")
 GIF_CACHE = os.path.join(DATA_DIR, "assets", "gifcache")   # 交给 SDK 原生播放的 64×64 动图
-PLUGIN_DATA = os.path.join(DATA_DIR, "plugin-data")          # 插件全局设置、进程日志
-CUSTOM_PLUGIN_DIR = os.path.join(DATA_DIR, "custom-plugins")  # 自制插件（标准 .sdPlugin 目录）
-CUSTOM_PREFIX = "com.m18.custom."
-MIRROR_DIR = os.path.join(DATA_DIR, "official-mirror")   # 官方图标包 / 插件 / Node 的本地备份
-# 随包内置的官方插件（com.hotspot.streamdock.*，PrivateAPI 那批）：不装官方驱动也能用
-BUILTIN_PLUGIN_DIR = os.path.join(HERE, "builtin-plugins")
-official.EXTRA_PLUGIN_ROOTS.extend([os.path.join(MIRROR_DIR, "plugins"), CUSTOM_PLUGIN_DIR])
-if os.path.isdir(BUILTIN_PLUGIN_DIR):
-    official.EXTRA_PLUGIN_ROOTS.insert(0, BUILTIN_PLUGIN_DIR)   # 内置的排最前
-official.CUSTOM_PLUGIN_ROOTS.append(CUSTOM_PLUGIN_DIR)
-official.EXTRA_ICON_ROOTS.append(os.path.join(MIRROR_DIR, "icons"))
-PRESET_DIR = os.path.join(HERE, "presets")   # 首次运行载入的默认场景（音乐控制台 / 相册1）
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # 源码版和绿色版可以同时放在同一台电脑上：端口共用（谁先开谁生效），数据目录各自独立。
 EDITION = "绿色版" if getattr(sys, "frozen", False) else "源码版"

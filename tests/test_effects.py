@@ -44,11 +44,10 @@ def load_effects():
     for name in ("DATA_DIR", "DEFAULT_LIGHTING", "EDITION", "KEY_COUNT", "LED_COUNT", "MODES",
                  "action_label", "action_value", "hex_to_rgb", "hsv", "log"):
         setattr(core, name, None)
-    audio = load("offline_audio_loopback", "audio_loopback.py")
-    with patch.dict(sys.modules, {"core": core, "audio_loopback": audio}):
+    with patch.dict(sys.modules, {"core": core}):
         effects = load("offline_effects", "app_effects.py")
         lighting = load("offline_effect_lighting", "app_lighting.py")
-    return effects, audio, lighting
+    return effects, None, lighting
 
 
 FX, AUDIO, LIGHTING = load_effects()
@@ -329,39 +328,6 @@ class EffectTests(unittest.TestCase):
         self.app._effect_screen_tick(10)
         self.assertEqual(captures, [None])
         self.assertIsNone(self.app._effect_led_hash)
-
-    def test_old_plugins_cannot_overwrite_active_effect(self):
-        tree = ast.parse((ROOT/'app/app_plugins.py').read_text(encoding='utf-8-sig'))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'PluginsMixin')
-        cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_plugin_flush_loop']
-        class Done(Exception): pass
-        active = [True]
-        step = [0]
-        fixture = [None]
-        def sleep(_delay):
-            step[0] += 1
-            if step[0] == 2:
-                self.assertEqual(fixture[0].device.calls, [])
-                self.assertIn(1, fixture[0]._plugin_dirty)
-                active[0] = False
-            elif step[0] == 3:
-                raise Done()
-        ns = {'time': types.SimpleNamespace(sleep=sleep, time=lambda: 1.0), 'KEY_COUNT': 15}
-        exec(compile(ast.Module(body=[cls], type_ignores=[]), '插件推图回归', 'exec'), ns)
-        app = ns['PluginsMixin']()
-        fixture[0] = app
-        app.effect_active = lambda: active[0]
-        app.device = FakeDevice()
-        app._plugin_dirty = {1: 0}
-        app._gif_active = {}
-        app.clients = []
-        for attr in ('in_standby', 'writes_paused', 'quiet', 'lighting_only', 'yielded', 'screen_off'):
-            setattr(app, attr, False)
-        app._gif_update_key = lambda _key: None
-        app._render_key = lambda _key: b'fake-jpeg'
-        with self.assertRaises(Done):
-            app._plugin_flush_loop()
-        self.assertEqual([c[0] for c in app.device.calls], ['image', 'refresh'])
 
     def test_rotation_invalidates_static_effect_tiles(self):
         tree = ast.parse((ROOT/'app/app_media.py').read_text(encoding='utf-8-sig'))
@@ -656,123 +622,6 @@ class ParallelEffectTests(unittest.TestCase):
         self.app.receive_effect_frame(self.token, frame(2, "blue"))
         self.app._effect_screen_tick(10.1)                        # 15张/60每秒 = 250ms 预算
         self.assertEqual(len(self.batches()), 1)
-
-
-class AudioTests(unittest.TestCase):
-    def test_wasapi_render_only_com_release_and_buffer_release(self):
-        C = AUDIO.C
-        fmt = C.create_string_buffer(struct.pack("<HHIIHHH", 3, 2, 48000, 384000, 8, 32, 0))
-        pcm = C.create_string_buffer(struct.pack("<ffff", 0.5, -0.8, 0.1, 0.2))
-        identities = [C.create_unicode_buffer("默认播放A"), C.create_unicode_buffer("默认播放B")]
-        state = {"defaults": 0, "packets": 0}
-        releases, calls = [], []
-        def pointer(out, value):
-            C.cast(out, C.POINTER(C.c_void_p))[0] = value
-        def create(_cls, _outer, _context, _iid, out):
-            pointer(out, 1)
-            return 0
-        ole = types.SimpleNamespace(CoInitializeEx=Mock(return_value=0),
-            CoCreateInstance=Mock(side_effect=create), CoTaskMemFree=Mock(), CoUninitialize=Mock())
-        def call(ptr, slot, args=(), types=()):
-            pid = ptr.value
-            calls.append((pid, slot))
-            if pid == 1 and slot == 4:
-                self.assertEqual(args[:2], (0, 1))  # eRender/eMultimedia，禁止 eCapture
-                pointer(args[2], 2 if state["defaults"] == 0 else 6)
-                state["defaults"] += 1
-            elif pid in (2, 6) and slot == 5:
-                pointer(args[0], C.addressof(identities[0 if pid == 2 else 1]))
-            elif pid == 2 and slot == 3:
-                pointer(args[3], 3)
-            elif pid == 3 and slot == 8:
-                pointer(args[0], C.addressof(fmt))
-            elif pid == 3 and slot == 3:
-                self.assertEqual(args[0:2], (0, 0x20000))  # 共享 render loopback
-            elif pid == 3 and slot == 14:
-                pointer(args[1], 4)
-            elif pid == 4 and slot == 5:
-                C.cast(args[0], C.POINTER(C.c_uint32))[0] = 2 if state["packets"] == 0 else 0
-            elif pid == 4 and slot == 3:
-                pointer(args[0], C.addressof(pcm))
-                C.cast(args[1], C.POINTER(C.c_uint32))[0] = 2
-                C.cast(args[2], C.POINTER(C.c_uint32))[0] = 0
-                state["packets"] += 1
-            return 0
-        with patch.object(C, "WinDLL", return_value=ole, create=True), \
-                patch.object(AUDIO, "_call", side_effect=call), \
-                patch.object(AUDIO, "_release", side_effect=lambda p: releases.append(p.value) if p else None):
-            capture = AUDIO._Capture()
-            self.assertEqual(len(list(capture.read())[0]), 2)
-            self.assertIn((4, 4), calls)  # ReleaseBuffer
-            self.assertTrue(capture.changed())
-            capture.close()
-            capture.close()
-        self.assertEqual(releases, [6, 4, 3, 2, 1])
-        self.assertIn((3, 11), calls)  # IAudioClient.Stop
-        ole.CoInitializeEx.assert_called_once()
-        ole.CoUninitialize.assert_called_once()
-        self.assertEqual(ole.CoTaskMemFree.call_count, 3)
-
-    def test_fft_eight_bands_sine_and_silence(self):
-        level, bands = AUDIO.energy([0.0] * 2048, 48000)
-        self.assertEqual(level, 0)
-        self.assertEqual(bands, [0.0] * 8)
-        for band, hz in ((1, 100), (3, 700), (5, 4000), (7, 15000)):
-            signal = [0.2 * math.sin(2 * math.pi * hz * i / 48000) for i in range(2048)]
-            level, bands = AUDIO.energy(signal, 48000)
-            self.assertEqual(max(range(8), key=lambda i: bands[i]), band)
-            self.assertGreater(level, 0)
-            self.assertTrue(all(0 <= v <= 1 for v in bands))
-
-    def test_formats_float_and_integer_are_finite(self):
-        data = struct.pack("<ffff", 0.5, -0.8, float("nan"), float("inf"))
-        self.assertEqual(AUDIO._mono(data, 2, 32, True), [-0.800000011920929, 0])
-        for bits in (16, 24, 32):
-            data = ((1 << (bits - 2)).to_bytes(bits // 8, "little", signed=True)) * 2
-            self.assertEqual(AUDIO._mono(data, 2, bits, False), [0.5])
-
-    def test_capture_default_switch_rebuild_and_close(self):
-        instances = []
-        class FakeCapture:
-            rate = 48000
-            def __init__(self):
-                self.closed = False
-                self.owner = threading.get_ident()
-                instances.append(self)
-            def read(self):
-                return [[0.1] * 2048]
-            def changed(self):
-                return len(instances) == 1
-            def close(self):
-                self.closed = True
-                self.closed_on = threading.get_ident()
-        audio = AUDIO.AudioLoopback(FakeCapture)
-        self.assertEqual(audio.snapshot()["status"], "stopped")
-        self.assertEqual(instances, [])
-        audio.start()
-        deadline = time.monotonic() + 3
-        while len(instances) < 2 and time.monotonic() < deadline:
-            threading.Event().wait(0.02)
-        audio.stop()
-        self.assertGreaterEqual(len(instances), 2)
-        self.assertTrue(all(c.closed and c.owner == c.closed_on for c in instances))
-        self.assertEqual(audio.snapshot(), {"level": 0.0, "bands": [0.0] * 8,
-                                           "available": False, "status": "stopped"})
-        self.assertIsNone(audio._thread)
-
-    def test_unavailable_does_not_fall_back_to_microphone(self):
-        calls = []
-        def failed():
-            calls.append(True)
-            raise AUDIO.AudioError("无播放端")
-        audio = AUDIO.AudioLoopback(failed)
-        audio.start()
-        deadline = time.monotonic() + 1
-        while not calls and time.monotonic() < deadline:
-            threading.Event().wait(0.01)
-        self.assertEqual(audio.snapshot()["status"], "unavailable")
-        self.assertFalse(audio.snapshot()["available"])
-        audio.stop()
 
 
 if __name__ == "__main__":

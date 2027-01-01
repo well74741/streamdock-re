@@ -3,7 +3,7 @@
  * 再按每颗键 64×64 切块贴到 1000×740 的灯效画布，设备上看到的字形是连续的。
  * 外圈 22 颗灯珠直接采用控制台「灯光」设置区的内置灯效（后端 /effects/poll 下发的 M18FX.ring），
  * 正面两颗 23/24 号保留闪烁设计，改为蓝色。
- * 短按 13 号键（中间列上方）显示/隐藏日期和星期；短按 3 号键（中间列下方）显示/隐藏实时秒数。
+ * 日期、星期和实时秒数始终显示（精简版：按屏幕键不再切换显示）。
  * 自动校准：用宿主单调时钟锚定系统时间，中位数平滑抖动，系统时间跳变时自动重新对齐。 */
 const {ctx, width, height, keys, leds} = M18FX;
 
@@ -128,18 +128,8 @@ function ringColors(t) {
 function rgbStr(c) { return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
 
 // ---- 状态与自动校准 ----
-let showDate = false;
-let showSeconds = false;
-M18FX.on('key', e => {
-  if (!e || !e.down) return;
-  if (e.key === 13) {
-    showDate = !showDate;
-    M18FX.log(showDate ? '显示日期和星期' : '隐藏日期和星期');
-  } else if (e.key === 3) {
-    showSeconds = !showSeconds;
-    M18FX.log(showSeconds ? '显示实时秒数' : '隐藏实时秒数');
-  }
-});
+const showDate = true;
+const showSeconds = true;
 
 // 宿主 time 是单调毫秒；用 Date.now() 求偏移并做中位数平滑，系统时间跳变 >180ms 时立即重新对齐
 let calibOffset = null;

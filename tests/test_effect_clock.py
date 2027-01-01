@@ -1,5 +1,5 @@
 """数字时钟灯效：五列拉长斜体数字（物理间隙补偿）、中间每秒闪烁冒号、外圈 22 颗沿用内置灯光、
-23/24 蓝色闪烁、按键 13/3 切换日期星期与秒、自动校时。
+23/24 蓝色闪烁、日期/星期/秒默认全部显示（按屏幕按键不再切换）、自动校时。
 
 只执行仓库示例（node 绘图模型），不启动浏览器/设备，不碰用户数据。
 """
@@ -99,34 +99,20 @@ draw(700);
 assert.strictEqual(dots().length,0,'后半秒冒号熄灭');
 assert.strictEqual(JSON.stringify(submitted.slice(22).map(c=>Array.from(c))),'[[10,28,64],[10,28,64]]','冒号灭时 23/24 暗蓝');
 assert(submitted[22][2]>submitted[22][0],'暗蓝也应偏蓝');
-// 5) 按键 13 切换日期星期：16:18 → 12/29 周二；再次点击隐藏
+// 5) 日期星期与秒数默认全部显示（精简版：点按屏幕按键不再切换显示）
 draw(100);
-assert(!texts.some(t=>t.s==='12/29'),'默认不显示日期');
-handlers.key({key:13,down:true,time:0});
+assert(texts.some(t=>t.s==='12/29'),'默认显示日期');
+assert(texts.some(t=>t.s==='周二'),'默认显示星期（2026-12-29 是周二）');
+assert(texts.some(t=>t.s==='30'&&t.y>190),'默认显示实时秒数');
+assert(!handlers.key,'精简版时钟不再监听按键');
 draw(100);
-assert(texts.some(t=>t.s==='12/29'),'点击 13 号显示日期');
-assert(texts.some(t=>t.s==='周二'),'点击 13 号显示星期（2026-12-29 是周二）');
-handlers.key({key:13,down:true,time:0});
-draw(100);
-assert(!texts.some(t=>t.s==='12/29'),'再次点击 13 号隐藏日期');
-// 6) 按键 3 切换实时秒数
-assert(!texts.some(t=>t.s==='30'&&t.y>190),'默认不显示秒数');
-handlers.key({key:3,down:true,time:0});
-draw(100);
-assert(texts.some(t=>t.s==='30'&&t.y>190),'点击 3 号显示实时秒数');
+assert(texts.some(t=>t.s==='12/29') && texts.some(t=>t.s==='30'&&t.y>190),'再画一帧日期与秒数仍在');
 // 字体回归：日期/秒数走 fitText 改了字号后，下一帧主数字仍须是 300px 大字（不能缩到键面底部）
 assert(/^900 300px /.test(texts.find(t=>t.s==='1').font),'主数字字体被 fitText 污染：'+texts.find(t=>t.s==='1').font);
 assert(/^900 42px /.test(texts.find(t=>t.s==='30'&&t.y>190).font),'秒数字体应为 42px');
 draw(1000);
 assert(texts.some(t=>t.s==='31'&&t.y>190),'秒数实时变化');
-handlers.key({key:3,down:true,time:0});
-draw(100);
-assert(!texts.some(t=>t.s==='31'&&t.y>190),'再次点击 3 号隐藏秒数');
-// 其他键不切换
-handlers.key({key:14,down:true,time:0}); handlers.key({key:1,down:true,time:0});
-draw(100);
-assert(!texts.some(t=>t.s==='12/29') && !texts.some(t=>/^\d\d$/.test(t.s)&&t.y>190),'其他键不改变显示');
-console.log('数字时钟：间隙补偿切块、拉长斜体、冒号闪烁、外圈内置灯光、23/24 蓝色闪烁、13/3 切换日期与秒。');
+console.log('数字时钟：间隙补偿切块、拉长斜体、冒号闪烁、外圈内置灯光、23/24 蓝色闪烁、日期/星期/秒默认显示。');
 """
         ring = [[(i * 11) % 256, (i * 23) % 256, (i * 37) % 256] for i in range(22)]
         self.run_clock(script, ring=ring)

@@ -15,25 +15,18 @@ import subprocess
 import sys
 import threading
 import time
-from PIL import Image, ImageSequence
-import official
 
 import core
 from core import (  # noqa: F401
     CONFIG_PATH,
     CONSOLE_LABELS,
-    CUSTOM_PLUGIN_DIR,
-    CUSTOM_PREFIX,
     EDITION,
     FROZEN,
     HERE,
     ICON_DIR,
     KEY_COUNT,
-    LEGACY_ALBUM_NAMES,
     MEDIA_LABELS,
-    MIRROR_DIR,
     MOUSE_LABELS,
-    PRESET_DIR,
     SCENE_DIR,
     STARTUP_DIR,
     STARTUP_LNKS,
@@ -79,32 +72,13 @@ class ScenesMixin:
         if state == 0 and key in self._wake_swallow:
             self._wake_swallow.discard(key)
             return
-        # 换灯效页时运行时会重启一瞬间：preview_mode 仍是 effect，这期间的按键也留在灯效场景里
+        # 时钟运行时（含启动/重启的一瞬间）：按键交给时钟运行时；
+        # 时钟场景自己的按键层默认只有「长按 → 下一场景」，短按/双击留给时钟。
         if getattr(self, "effect_active", lambda: False)() or getattr(self, "preview_mode", "") == "effect":
             self._last_activity = time.time()
             self.effect_input(key, bool(state))
-            # 灯效场景自己的按键层（默认：屏幕键长按下一场景，◀ ▶ 长按切灯效页；短按/双击空，留给灯效互动）。
-            # 试运行（没有灯效场景）时没有按键层，只交给灯效，不执行底层程序/热键/导航动作。
             if self._layer_scene_name():
                 self._layer_input(key, state)
-            return
-        if self.album_active():
-            # 相册场景播放中：点任意屏幕键都是「下一个场景」，导航键是 上页/主场景/下页；
-            # 幻灯片（待机相册）只是待机画面，播放时 ◀ ▶ 翻照片、按其他键回到当前场景。
-            self._last_activity = time.time()
-            if self.album_scene_name:
-                # 相册场景：执行场景自己的按键层（默认屏幕键单击下一场景，◀ ⌂ ▶ 上一张/第一张/下一张）
-                self._layer_input(key, state)
-                return
-            if state == 1:
-                self._wake_swallow.add(key)
-                if key in (16, 18) and len(self._alb_items()) > 1:
-                    threading.Thread(target=self.album_goto, args=(-1 if key == 16 else 1,),
-                                     daemon=True).start()
-                else:
-                    threading.Thread(target=self.album_stop, daemon=True).start()
-            elif key in self._wake_swallow:
-                self._wake_swallow.discard(key)
             return
         idle = time.time() - self._last_activity
         self._last_activity = time.time()
@@ -129,10 +103,6 @@ class ScenesMixin:
         act = self.key_actions.get(key)
         g = self.key_gestures.get(key) or {}
         if not (g.get("long") or g.get("double")):
-            # 插件动作要收按下 / 松开两个事件，所以先走插件通道
-            if isinstance(act, dict) and act.get("type") == "plugin":
-                self._plugin_key(key, act, state)
-                return
             # 只有短按：按下立即执行，零延迟
             if state == 1:
                 if self.repaint_on_press:
@@ -166,7 +136,7 @@ class ScenesMixin:
             time.sleep(0.12)
             # 唤醒后回到息屏前那个场景，而不是让闲置计时立刻又进待机
             self._last_activity = time.time()
-            if self.in_standby and not self.album_active():
+            if self.in_standby:
                 self.in_standby = False
                 self.preview_mode = "wallpaper"
             self._restore_display()
@@ -284,7 +254,6 @@ class ScenesMixin:
         self._suspend_snapshot = True
         try:
             self._load_config()
-            self._convert_builtin_plugins()
             if self._restore_program_icons():
                 self._save_config()
             self._bind_page()
@@ -365,7 +334,6 @@ class ScenesMixin:
         return True
 
     def list_scenes(self) -> list:
-        official_names = self.official_scene_names()
         flags = self._scene_flags()
         cur = self.current_scene()
         items = [{"name": self.custom_scene_name, "custom": True, "sceneType": "normal",
@@ -389,25 +357,18 @@ class ScenesMixin:
             if data.get("sceneType") == "effect":
                 eff = data.get("effect") if isinstance(data.get("effect"), dict) else {}
                 items.append({"name": name, "custom": False, "sceneType": "effect",
-                              "effect": True, "description": str(eff.get("description") or ""),
-                              "count": len([n for n in (eff.get("items") or []) if n]),
+                              "effect": True, "clock": True,
+                              "description": str(eff.get("description") or "整板数字时钟（内置）"),
+                              "count": 1,
                               "apps": data.get("apps") or [], "active": cur == name})
                 continue
-            alb = data.get("album") if data.get("sceneType") == "album" else None
-            if isinstance(alb, dict):
-                items.append({"name": name, "custom": False, "album": True, "albumScene": True,
-                              "sceneType": "album", "official": name in official_names,
-                              "count": len([n for n in (alb.get("items") or []) if n]),
-                              "active": cur == name})
-                continue
+            if data.get("sceneType") == "album":
+                continue          # 精简版没有相册场景：旧数据跳过不显示
             items.append({"name": name, "custom": False, "sceneType": "normal",
-                          "official": name in official_names,
                           "apps": data.get("apps") or [],
                           "active": cur == name})
         for it in items:
             it["muted"] = bool(flags.get(it["name"], {}).get("muted"))
-            if it["sceneType"] == "album":
-                it["empty"] = int(it.get("count") or 0) == 0
         order = self._scene_order()
         if order:
             rank = {n: i for i, n in enumerate(order)}
@@ -415,18 +376,12 @@ class ScenesMixin:
         return items
 
     def current_scene(self) -> str:
-        """当前在用的场景名；播放相册场景时就是那个相册场景（幻灯片只是待机画面，不算场景）。"""
-        if self.album_active() and self.album_scene_name:
-            return self.album_scene_name
+        """当前在用的场景名。"""
         return self.active_scene or self.custom_scene_name
 
     @staticmethod
     def _fresh_contexts(data: dict) -> dict:
-        """场景另存 / 复制后，里面的插件实例要换新 context，否则和原场景共用同一个实例。"""
-        for page in data.get("pages") or []:
-            for spec in (page.get("actions") or {}).values():
-                if isinstance(spec, dict) and spec.get("type") == "plugin":
-                    spec["context"] = os.urandom(16).hex()
+        """兼容旧配置里的字段清理（精简版没有插件动作）。"""
         return data
 
     def save_scene(self, name: str) -> bool:
@@ -445,18 +400,13 @@ class ScenesMixin:
         return True
 
     def create_scene(self, name: str, kind: str = "normal") -> dict:
-        """新建场景：普通场景（把当前画面存一份）或相册场景（空的图片集，编辑区里再加图）。"""
-        if kind not in ("normal", "album", "effect"):
+        """新建场景：普通场景（把当前画面存一份）或时钟场景（内置数字时钟）。"""
+        if kind not in ("normal", "effect"):
             return {"ok": False, "reason": "未知场景类型"}
         if kind == "effect":
             result = self.create_effect_scene(name)
             return {**result, "reason": result.get("error", "")}
         name = (name or "").strip()[:40]
-        if not name and kind == "album":
-            i = 1
-            while os.path.isfile(self._scene_path(f"相册 {i}")):
-                i += 1
-            name = f"相册 {i}"                       # 默认名：相册 1、相册 2…
         if not name:
             return {"ok": False, "reason": "场景名不能为空"}
         name = self._canonical_scene(name)
@@ -464,24 +414,13 @@ class ScenesMixin:
             return {"ok": False, "reason": f"「{name}」已经有一个同名场景了"}
         try:
             os.makedirs(SCENE_DIR, exist_ok=True)
-            if kind == "album":
-                data = {"sceneType": "album",
-                        "album": {"items": [], "index": 0, "slideshow": True, "interval": 8,
-                                  "transition": "fade", "fit": "cover"},
-                        # 相册场景自己的按键层：屏幕键单击下一场景，◀ ⌂ ▶ 上一张/第一张/下一张
-                        "pages": [{"name": name, "images": {}, "keyLayer": 1,
-                                   "actions": {str(k): v for k, v in self._layer_defaults("album")[0].items()}}],
-                        "page": 0}
-                with open(self._scene_path(name), "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, ensure_ascii=False, indent=2)
-            else:
-                with open(self._scene_path(name), "w", encoding="utf-8") as fh:
-                    json.dump(self._fresh_contexts(self.export_config()), fh, ensure_ascii=False, indent=2)
+            with open(self._scene_path(name), "w", encoding="utf-8") as fh:
+                json.dump(self._fresh_contexts(self.export_config()), fh, ensure_ascii=False, indent=2)
         except OSError as exc:
             log(f"新建场景失败：{exc}")
             return {"ok": False, "reason": f"新建失败：{exc}"}
-        log(f"已新建{'相册' if kind == 'album' else '普通'}场景：{name}")
-        return {"ok": True, "name": name, "kind": "album" if kind == "album" else "normal"}
+        log(f"已新建普通场景：{name}")
+        return {"ok": True, "name": name, "kind": "normal"}
 
     def rename_scene(self, old: str, new: str) -> bool:
         new = (new or "").strip()[:40]
@@ -497,9 +436,7 @@ class ScenesMixin:
             return False
         if self.active_scene == old:
             self.active_scene = new
-            self._layer_reload()          # 灯效/相册场景的按键层按新名字重新读
-            if self.album_scene_name == old:
-                self.album_scene_name = new
+            self._layer_reload()          # 时钟场景的按键层按新名字重新读
             self._save_config()
         return True
 
@@ -577,21 +514,11 @@ class ScenesMixin:
         data = self._scene_data(name)
         if not data or not isinstance(data.get("pages"), list):
             return {"ok": False, "error": "读取场景失败"}
-        scene = {k: data[k] for k in ("sceneType", "effect", "album", "pages", "page", "apps") if k in data}
-        if scene.get("sceneType") == "effect":
-            scene["effect"] = self._effect_export(scene.get("effect"))   # 引用到的灯效代码一起打包
+        scene = {k: data[k] for k in ("sceneType", "effect", "pages", "page", "apps") if k in data}
         buf = io.BytesIO()
-        images, plugins = set(), set()
-        if scene.get("sceneType") == "album":
-            images.update(str(n) for n in (scene.get("album") or {}).get("items", []) if n)
+        images = set()
         for p in scene["pages"]:
             images.update(str(v) for v in (p.get("images") or {}).values() if v)
-            specs = list((p.get("actions") or {}).values())
-            for g in (p.get("gestures") or {}).values():
-                specs.extend((g or {}).values())
-            for s in specs:
-                if isinstance(s, dict) and s.get("type") == "plugin" and str(s.get("plugin", "")).startswith(CUSTOM_PREFIX):
-                    plugins.add(s["plugin"])
         missing = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("scene.json", json.dumps({"format": "m18scene", "version": self.SCENE_PKG_VERSION,
@@ -605,18 +532,10 @@ class ScenesMixin:
                     zf.write(src, f"images/{os.path.basename(img)}")
                 else:
                     missing.append(img)
-            for pid in sorted(plugins):
-                folder = self._custom_folder(pid)
-                if not os.path.isdir(folder):
-                    continue
-                for root, _dirs, files in os.walk(folder):
-                    for f in files:
-                        full = os.path.join(root, f)
-                        zf.write(full, "plugins/" + os.path.relpath(full, CUSTOM_PLUGIN_DIR).replace("\\", "/"))
-        log(f"已导出场景「{name}」：{len(images) - len(missing)} 张图片，{len(plugins)} 个自制插件")
+        log(f"已导出场景「{name}」：{len(images) - len(missing)} 张图片")
         return {"ok": True, "name": name, "filename": f"{name}.m18scene",
                 "data": base64.b64encode(buf.getvalue()).decode("ascii"),
-                "images": len(images) - len(missing), "plugins": len(plugins)}
+                "images": len(images) - len(missing)}
 
     def import_scene_package(self, b64: str, name: str = "") -> dict:
         try:
@@ -648,38 +567,14 @@ class ScenesMixin:
                 with open(dst, "wb") as fh:
                     fh.write(data)
             renamed[base] = new
-        # 自制插件：已存在同 id 的不覆盖（保留本机的版本）
-        plugins_added = 0
-        existing = set(os.listdir(CUSTOM_PLUGIN_DIR)) if os.path.isdir(CUSTOM_PLUGIN_DIR) else set()
-        for info in zf.infolist():
-            parts = info.filename.split("/")
-            if parts[0] != "plugins" or len(parts) < 3 or info.is_dir():
-                continue
-            if not parts[1].startswith(CUSTOM_PREFIX) or not parts[1].endswith(".sdPlugin") or ".." in parts:
-                continue
-            dst = os.path.join(CUSTOM_PLUGIN_DIR, *parts[1:])
-            if not _inside(dst, CUSTOM_PLUGIN_DIR):
-                continue
-            if parts[1] in existing:
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "wb") as fh:
-                fh.write(zf.read(info))
-            if parts[2] == "manifest.json":
-                plugins_added += 1
         for p in scene["pages"]:
             p["images"] = {k: renamed.get(os.path.basename(str(v)), os.path.basename(str(v)))
                            for k, v in (p.get("images") or {}).items() if v}
-        if scene.get("sceneType") == "album":
-            alb = scene.get("album") or {}
-            alb["items"] = [renamed.get(os.path.basename(str(v)), os.path.basename(str(v)))
-                            for v in (alb.get("items") or []) if v]
-            scene["album"] = alb
+        scene.pop("album", None)
         if scene.get("sceneType") == "effect":
-            effect = self._effect_import(scene.get("effect"))   # 灯效代码写进灯效库，场景只留页顺序
-            if effect is None:
-                return {"ok": False, "error": "灯效代码格式无效或超过 128 KB"}
-            scene["effect"] = effect
+            scene["effect"] = {"items": ["时钟"], "index": 0, "description": "整板数字时钟（内置）"}
+        elif scene.get("sceneType") == "album":
+            scene["sceneType"] = "normal"        # 精简版没有相册场景：旧的相册场景包按普通场景导入
         self._fresh_contexts(scene)
         # 场景名：重名自动加序号
         base_name = ((name or meta.get("name") or "导入的场景").strip() or "导入的场景")[:36]
@@ -695,11 +590,9 @@ class ScenesMixin:
                 json.dump(scene, fh, ensure_ascii=False, indent=2)
         except OSError as exc:
             return {"ok": False, "error": f"保存失败：{exc}"}
-        if plugins_added:
-            self._refresh_plugins()
         target = self._canonical_scene(target)
-        log(f"已导入场景「{target}」：{len(renamed)} 张图片，{plugins_added} 个自制插件")
-        return {"ok": True, "name": target, "images": len(renamed), "plugins": plugins_added}
+        log(f"已导入场景「{target}」：{len(renamed)} 张图片")
+        return {"ok": True, "name": target, "images": len(renamed)}
 
     def _canonical_scene(self, name: str) -> str:
         """场景名统一成文件名对应的写法（全角括号等会被换成 _），避免同一场景两种名字。"""
@@ -709,15 +602,11 @@ class ScenesMixin:
 
     @staticmethod
     def _scene_has_content(data) -> bool:
-        """场景里到底有没有内容：相册场景看有没有图片，普通场景看图片和非导航动作。"""
+        """场景里到底有没有内容：时钟场景始终可用，普通场景看图片和非导航动作。"""
         if not isinstance(data, dict):
             return False
         if data.get("sceneType") == "effect":
-            eff = data.get("effect") if isinstance(data.get("effect"), dict) else {}
-            return bool(eff.get("items") or str(eff.get("code") or "").strip())
-        if data.get("sceneType") == "album":
-            alb = data.get("album") or {}
-            return any(str(n) for n in (alb.get("items") or [])) if isinstance(alb, dict) else False
+            return True
         for page in data.get("pages") or []:
             if not isinstance(page, dict):
                 continue
@@ -740,17 +629,12 @@ class ScenesMixin:
         """场景切不了时给界面看的原因；返回空串表示可以切。"""
         name = self._canonical_scene(name)
         if name not in {it["name"] for it in self.list_scenes()}:
-            if name in LEGACY_ALBUM_NAMES:
-                return "「幻灯片」是待机画面，在右侧「待机画面 → 幻灯片」里设置，不占场景列表"
             return f"没有叫「{name}」的场景"
         target = (os.path.join(SCENE_DIR, "__custom__.json")
                   if name == self.custom_scene_name else self._scene_path(name))
         data = self._scene_file_data(target)
-        if data is not None and data.get("sceneType") == "album":
-            return ""            # 空相册也允许切过去（整屏黑色），编辑区里加图即可
-        if data is not None and not self._scene_has_content(data):
-            if name == self.custom_scene_name:
-                return "「自定义」场景还是空的：先在界面上摆好按键，改动会自动存进「自定义」"
+        # 自定义场景可以切回去（哪怕还是空的——精简版刚装好就是空的，切到时钟场景后要能回来）
+        if data is not None and not self._scene_has_content(data) and name != self.custom_scene_name:
             return f"场景「{name}」里没有任何图片和动作，先给它加内容再切换"
         return ""
 
@@ -769,6 +653,11 @@ class ScenesMixin:
                 self.screen_off = False
                 self._blanked = False
             return self._apply_effect_scene(name)
+        # 空场景一切换就会把刚摆好的画面清空，宁可不切（要在停灯效之前判断，免得白停）
+        # 「自定义」例外：它是根基场景，哪怕空的也要能切回去（不然从时钟场景就回不来了）
+        if name != self.custom_scene_name and not self._scene_has_content(target_data):
+            log(f"场景「{name}」里没有内容（图片和动作都是空的），不切换，免得把当前画面清掉")
+            return False
         if getattr(self, "effect_active", lambda: False)():
             self._stop_effect_runtime()
             self._effect_return = None
@@ -787,29 +676,11 @@ class ScenesMixin:
                 pass
             self.broadcast({"type": "status", "screenOff": False})
             log("换场景时屏幕是关的，先亮屏")
-        if self.is_album_scene(name):
-            if self._play_album_scene(name):
-                return True
-            log(f"相册场景「{name}」里还没有图片，切不过去")
-            return False
-        if self.album_active():
-            self.preview_mode = "wallpaper"            # 退出相册，下面会整屏重画按键
-            self.in_standby = False
-            self.album_scene_name = ""
-            self._album_scene = {}
-            self._album_return = None
         if not self._auto_applying:
             self._auto_scene = None
         # 切走之前先把「自定义」里正在改的内容存一下，免得切回来少东西
         if (self.active_scene or self.custom_scene_name) == self.custom_scene_name:
             self._snapshot_custom_scene()
-        target = (os.path.join(SCENE_DIR, "__custom__.json")
-                  if name == self.custom_scene_name else self._scene_path(name))
-        data = self._scene_file_data(target)
-        if data is not None and not self._scene_has_content(data):
-            # 空场景一切换就会把刚摆好的画面清空，宁可不切
-            log(f"场景「{name}」里没有内容（图片和动作都是空的），不切换，免得把当前画面清掉")
-            return False
         self._applying_scene = True
         try:
             if name == self.custom_scene_name:
@@ -851,8 +722,8 @@ class ScenesMixin:
         if getattr(self, "_suspend_snapshot", False) or getattr(self, "_applying_scene", False):
             return
         name = self.active_scene or self.custom_scene_name
-        if self.is_effect_scene(name) or self.is_album_scene(name):
-            return  # 特殊场景单独保存，不能把底层普通页写进它的定义
+        if self.is_effect_scene(name):
+            return  # 时钟场景单独保存，不能把底层普通页写进它的定义
         custom = name == self.custom_scene_name
         path = os.path.join(SCENE_DIR, "__custom__.json") if custom else self._scene_path(name)
         if not custom and not os.path.isfile(path):
@@ -895,88 +766,14 @@ class ScenesMixin:
         except OSError:
             pass
 
-    # -- 官方场景 ---------------------------------------------------------- #
-    # -- 官方场景同步 ------------------------------------------------------ #
-    OFFICIAL_MARK = ".official-scenes.json"
-
-    def _official_mark_path(self) -> str:
-        return os.path.join(SCENE_DIR, self.OFFICIAL_MARK)
-
-    def official_scene_names(self) -> set:
-        try:
-            with open(self._official_mark_path(), encoding="utf-8") as fh:
-                return set(json.load(fh).get("names") or [])
-        except (OSError, ValueError, AttributeError):
-            return set()
-
-    @staticmethod
-    def _vk_reverse() -> dict:
-        rev = {}
-        for name, vk in VK_NAMES.items():
-            rev.setdefault(vk, name)
-        return rev
-
-    SOURCES_FILE = os.path.join(UPLOAD_DIR, ".sources.json")
-
-    def _sources(self) -> dict:
-        cache = getattr(self, "_sources_cache", None)
-        if cache is None:
-            try:
-                with open(self.SOURCES_FILE, encoding="utf-8") as fh:
-                    cache = json.load(fh)
-                if not isinstance(cache, dict):
-                    cache = {}
-            except (OSError, ValueError):
-                cache = {}
-            self._sources_cache = cache
-        return cache
-
-    def _record_sources(self, mapping: dict) -> None:
-        """记下 uploads 里每个副本的原始来源（官方图标包 / 场景 / 插件），供「打开图标位置」用。"""
-        src = self._sources()
-        changed = False
-        for name, path in mapping.items():
-            if path and src.get(name) != path:
-                src[name] = path
-                changed = True
-        if not changed:
-            return
-        try:
-            os.makedirs(UPLOAD_DIR, exist_ok=True)
-            with open(self.SOURCES_FILE, "w", encoding="utf-8") as fh:
-                json.dump(src, fh, ensure_ascii=False, indent=1)
-        except OSError as exc:
-            log(f"记录图标来源失败：{exc}")
-
-    def _store_scene_image(self, img, source: str | None = None) -> str:
-        """场景图标按内容哈希存进 uploads（同一张图只存一份），并记下原始来源。"""
-        ext, data = img[0], img[1]
-        source = source or (img[2] if len(img) > 2 else None)
-        name = f"sd_{hashlib.sha1(data).hexdigest()[:16]}{ext}"
-        path = os.path.join(UPLOAD_DIR, name)
-        if not os.path.isfile(path):
-            os.makedirs(UPLOAD_DIR, exist_ok=True)
-            with open(path, "wb") as fh:
-                fh.write(data)
-        if source and name not in self._sources():
-            self._record_sources({name: source})
-        return name
-
     def key_image_info(self, key: int) -> dict:
         """按键图标的本地副本和原始位置。"""
         item = self.key_overrides.get(key) or {}
         copy = item.get("file") or ""
         if not copy or not os.path.isfile(copy):
             return {"ok": False}
-        source = copy
-        if os.path.normpath(os.path.dirname(copy)) == os.path.normpath(UPLOAD_DIR):
-            source = self._sources().get(os.path.basename(copy)) or ""
-        low = source.lower()
-        return {"ok": True, "copy": copy, "source": source,
-                "sourceExists": bool(source and os.path.exists(source)),
-                "sameFile": bool(source) and os.path.normpath(source) == os.path.normpath(copy),
-                # 官方场景图标是加密的 .mbg，或者打包在预设压缩包里，直接看不了
-                "encrypted": low.endswith((".mbg", ".streamdockprofile"))}
+        return {"ok": True, "copy": copy, "source": copy,
+                "sourceExists": True, "sameFile": True, "encrypted": False}
 
     def export_key_image(self, key: int) -> str | None:
         """把按键图标（已解密）复制到「图片 › M18 图标」，起个看得懂的名字。"""
@@ -1011,361 +808,35 @@ class ScenesMixin:
             log(f"打开文件位置失败：{exc}")
             return False
 
-    def index_official_sources(self) -> None:
-        """老版本同步的官方场景没记来源：只转换不写场景文件，把来源补上。"""
-        if any(str(v).startswith(core.SD_ROOT) or "HotSpot" in str(v) for v in self._sources().values()):
-            return
-        try:
-            plugins = official.PluginIndex(core.SD_ROOT)
-            rev = self._vk_reverse()
-            mapping = {}
-            for item in official.list_scene_sources():
-                sc = official.convert_scene(item, plugins, core.SD_ROOT, rev)
-                for page in sc["pages"]:
-                    for img in page["images"].values():
-                        if len(img) > 2 and img[2]:
-                            name = f"sd_{hashlib.sha1(img[1]).hexdigest()[:16]}{img[0]}"
-                            mapping.setdefault(name, img[2])
-            self._record_sources(mapping)
-            log(f"已补记官方场景图标来源 {len(mapping)} 个")
-        except Exception as exc:  # noqa: BLE001
-            log(f"补记图标来源失败：{exc}")
 
     # -- 官方资源本地备份 ---------------------------------------------------- #
-    @staticmethod
-    def _shrink_gif(data: bytes, size: int) -> bytes:
-        """动图逐帧缩小（按键只有 64×64），保留每帧时长和循环；本来就小的原样返回。"""
-        try:
-            with Image.open(io.BytesIO(data)) as im:
-                if max(im.size) <= size:
-                    return data
-                frames, durations = [], []
-                for frame in ImageSequence.Iterator(im):
-                    f = frame.convert("RGBA")
-                    f.thumbnail((size, size), Image.Resampling.LANCZOS)
-                    frames.append(f)
-                    durations.append(max(20, int(frame.info.get("duration", 100) or 100)))
-            buf = io.BytesIO()
-            frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=durations,
-                           loop=0, disposal=2, optimize=True)
-            out = buf.getvalue()
-            return out if len(out) < len(data) else data
-        except Exception:  # noqa: BLE001
-            return data
-
-    def mirror_icons(self) -> int:
-        """官方图标包备份到数据目录：PNG/JPG 缩成 144×144（按键只要 64×64），动图原样复制。"""
-        root = os.path.join(MIRROR_DIR, "icons")
-        made = 0
-        for folder in official.icon_pack_dirs(core.SD_ROOT):
-            if os.path.normpath(folder).startswith(os.path.normpath(root)):
-                continue                                   # 已经是备份
-            dst = os.path.join(root, os.path.basename(folder))
-            info = official.icon_pack_info(folder)
-            os.makedirs(os.path.join(dst, "icons"), exist_ok=True)
-            for fname in os.listdir(folder):
-                if fname.lower().endswith(".json"):
-                    shutil.copyfile(os.path.join(folder, fname), os.path.join(dst, fname))
-            for src in info["files"]:
-                name = os.path.basename(src)
-                ext = os.path.splitext(name)[1].lower()
-                out = os.path.join(dst, "icons", name if ext in (".gif",) else os.path.splitext(name)[0] + ".png")
-                if os.path.isfile(out):
-                    continue
-                try:
-                    if ext in (".gif", ".mbg"):
-                        img = official.read_image(src)
-                        if img:
-                            with open(os.path.join(dst, "icons", os.path.splitext(name)[0] + ".gif"), "wb") as fh:
-                                fh.write(self._shrink_gif(img[1], 72))
-                    else:
-                        with Image.open(src) as im:
-                            im = im.convert("RGBA")
-                            im.thumbnail((96, 96), Image.Resampling.LANCZOS)
-                            im.save(out, "PNG", optimize=True)
-                    made += 1
-                except Exception:  # noqa: BLE001
-                    continue
-        if made:
-            log(f"官方图标包已备份到本地：新增 {made} 个图标")
-            self._catalog(refresh=True)
-        return made
-
-    def mirror_plugins(self) -> dict:
-        """第三方插件 + 官方自带的 Node 复制到数据目录：卸载官方驱动后插件照样能跑。"""
-        root = os.path.join(MIRROR_DIR, "plugins")
-        os.makedirs(root, exist_ok=True)
-        copied = 0
-        for p in self._catalog()["plugins"].values():
-            folder = p["folder"]
-            if p.get("builtin") or p.get("custom") or os.path.normpath(folder).startswith(os.path.normpath(MIRROR_DIR)):
-                continue
-            dst = os.path.join(root, os.path.basename(folder))
-            man_old = official._plugin_manifest(dst) or {}
-            if man_old.get("Version") == p.get("version") and os.path.isdir(dst):
-                continue
-            shutil.rmtree(dst, ignore_errors=True)
-            try:
-                shutil.copytree(folder, dst)
-                copied += 1
-            except OSError as exc:
-                log(f"备份插件失败 {p['id']}：{exc}")
-        node_src = os.path.join(core.SD_ROOT, "node", "node20.exe")
-        node_dst = os.path.join(MIRROR_DIR, "node", "node20.exe")
-        if os.path.isfile(node_src) and (not os.path.isfile(node_dst)
-                                         or os.path.getsize(node_src) != os.path.getsize(node_dst)):
-            os.makedirs(os.path.dirname(node_dst), exist_ok=True)
-            shutil.copyfile(node_src, node_dst)
-        if self.plugin_host:
-            self.plugin_host.fallback_node = node_dst
-        log(f"官方插件已备份到本地：{copied} 个")
-        self._refresh_plugins()
-        return {"plugins": copied, "node": os.path.isfile(node_dst)}
-
-    def _auto_mirror_icons(self) -> None:
-        time.sleep(20)                                     # 等启动忙完再在后台慢慢做
-        try:
-            self.mirror_icons()
-        except Exception as exc:  # noqa: BLE001
-            log(f"备份图标包失败：{exc}")
-
-    def official_ready(self) -> bool:
-        """官方 Stream Dock 驱动装没装：没装时「同步官方」没有东西可以同步。"""
-        root = core.SD_ROOT or ""
-        if not root or not os.path.isdir(root):
-            return False
-        return os.path.basename(os.path.normpath(root)).lower() != "m18-no-official"
-
-    def sync_official(self, mode: str = "new", include_plugins: bool = False,
-                      include_scenes: bool = True, include_icons: bool = True) -> dict:
-        """「同步官方」按钮。
-
-        可以只挑一部分同步：include_scenes / include_icons / include_plugins。
-        场景按 mode 只加新的（new）或全部覆盖重导（all）。
-        """
-        if include_scenes or include_icons or include_plugins:
-            self._catalog(refresh=True)
-        if self.plugin_host and (include_scenes or include_icons or include_plugins):
-            plugins = {}
-            for uid, p in self._catalog()["plugins"].items():
-                man = official._plugin_manifest(p["folder"])
-                if man:
-                    plugins[uid] = {"folder": p["folder"], "manifest": man}
-            self.plugin_host.register_plugins(plugins)
-        result = {"scenes": []}
-        if include_scenes:
-            result = self.sync_official_scenes(only_new=(mode != "all"))
-        if include_icons:
-            result["iconsMirrored"] = self.mirror_icons()
-        mirrored_plugins = 0
-        if include_plugins:
-            mirrored = self.mirror_plugins()
-            mirrored_plugins = mirrored.get("plugins", 0)
-            result["node"] = mirrored.get("node", False)
-        active = self.active_scene
-        if mode == "all" and active and active in [r["name"] for r in result["scenes"]]:
-            self.apply_scene(active)          # 当前场景被重导了，重新载入
-        cat = self._catalog()
-        result.update({"packs": len(cat["packs"]), "icons": sum(len(p["files"]) for p in cat["packs"].values()),
-                       "plugins": len(cat["plugins"]), "mirroredPlugins": mirrored_plugins})
-        return result
-
-    def sync_official_scenes(self, only_new: bool = False) -> dict:
-        """把官方驱动里 M18 的全部场景（含预设）转换后写进场景列表。不会切换当前场景。"""
-        plugins = official.PluginIndex(core.SD_ROOT)
-        rev = self._vk_reverse()
-        base = self.export_config()
-        report, names = [], []
-        os.makedirs(SCENE_DIR, exist_ok=True)
-        existing = self.official_scene_names()
-        for item in official.list_scene_sources():
-            if only_new and os.path.isfile(self._scene_path(item["name"].strip()[:40])):
-                names.append(item["name"].strip()[:40])
-                continue
-            try:
-                sc = official.convert_scene(item, plugins, core.SD_ROOT, rev)
-            except Exception as exc:  # noqa: BLE001
-                log(f"官方场景「{item.get('name')}」转换失败：{exc}")
-                continue
-            multi = len(sc["pages"]) > 1
-            pages = []
-            for i, page in enumerate(sc["pages"]):
-                images = {}
-                for key, img in page["images"].items():
-                    try:
-                        images[str(key)] = self._store_scene_image(img)
-                    except OSError as exc:
-                        log(f"保存场景图标失败：{exc}")
-                actions = {str(k): v for k, v in page["actions"].items()}
-                for k, nav in ((16, "上一页"), (17, "主页"), (18, "下一页")):
-                    actions.setdefault(str(k), {"type": "nav", "name": nav})
-                pages.append({
-                    "name": f"第 {i + 1} 页" if multi else sc["name"],
-                    "images": images,
-                    "actions": actions,
-                    "styles": {str(k): v for k, v in page["styles"].items()},
-                })
-            name = sc["name"].strip()[:40]
-            cfg = dict(base)
-            cfg.update({"pages": pages, "page": 0, "officialSource": item["id"],
-                        "activeScene": name})
-            app_id = str(item["manifest"].get("AppIdentifier") or "").strip()
-            if app_id and app_id != "*":
-                cfg["apps"] = [os.path.basename(app_id).lower()]
-            try:
-                with open(self._scene_path(name), "w", encoding="utf-8") as fh:
-                    json.dump(cfg, fh, ensure_ascii=False, indent=2)
-            except OSError as exc:
-                log(f"写入场景「{name}」失败：{exc}")
-                continue
-            names.append(name)
-            report.append({"name": name, "kind": item["kind"], **sc["stats"]})
-        names = sorted(set(names) | (existing if only_new else set()))
-        try:
-            with open(self._official_mark_path(), "w", encoding="utf-8") as fh:
-                json.dump({"names": names, "time": int(time.time()), "pluginsMigrated": True},
-                          fh, ensure_ascii=False)
-        except OSError:
-            pass
-        log("官方场景同步完成：" + "，".join(
-            f"{r['name']}（{r['supported']}/{r['total']} 键可执行，{r['pages']} 页）" for r in report))
-        return {"scenes": report}
-
     def _seed_presets(self) -> None:
-        """首次运行：把随包带的默认场景（音乐控制台 / 相册1）装进用户数据目录。
-
-        只在用户还没有任何场景文件时做一次；相册图片同时拷进上传目录（场景里记的是文件名）。
-        """
+        """首次运行（场景目录里一个场景都没有）时种下唯一的默认场景：时钟。"""
         try:
-            preset_scenes = os.path.join(PRESET_DIR, "scenes")
-            if not os.path.isdir(preset_scenes):
-                return
-            existing = []
-            if os.path.isdir(SCENE_DIR):
-                existing = [n for n in os.listdir(SCENE_DIR)
-                            if n.endswith(".json") and not n.startswith(".") and n != "__custom__.json"]
-            if existing:
+            names = ([n for n in os.listdir(SCENE_DIR)
+                      if n.endswith(".json") and not n.startswith(".") and n != "__custom__.json"]
+                     if os.path.isdir(SCENE_DIR) else [])
+            if names:
                 return
             os.makedirs(SCENE_DIR, exist_ok=True)
-            album_src = os.path.join(PRESET_DIR, "album1")
-            if os.path.isdir(album_src):
-                os.makedirs(UPLOAD_DIR, exist_ok=True)
-                for name in sorted(os.listdir(album_src)):
-                    src = os.path.join(album_src, name)
-                    dst = os.path.join(UPLOAD_DIR, name)
-                    if os.path.isfile(src) and not os.path.exists(dst):
-                        shutil.copy2(src, dst)
-            names = []
-            for name in sorted(os.listdir(preset_scenes)):
-                if not name.endswith(".json"):
-                    continue
-                # .scene-order.json 是打包时窗口里的场景顺序，一起拷过去
-                shutil.copy2(os.path.join(preset_scenes, name), os.path.join(SCENE_DIR, name))
-                if not name.startswith("."):
-                    names.append(os.path.splitext(name)[0])
-            if names:
-                log(f"已载入默认场景：{' / '.join(names)}")
-        except Exception as exc:  # noqa: BLE001
+            _actions, gestures = self._layer_defaults("effect")
+            scene = {
+                "sceneType": "effect",
+                "effect": {"items": ["时钟"], "index": 0, "description": "整板数字时钟（内置）"},
+                "pages": [{"name": "时钟", "images": {}, "keyLayer": 1,
+                           "actions": {}, "gestures": gestures}],
+                "page": 0,
+            }
+            with open(os.path.join(SCENE_DIR, "时钟.json"), "w", encoding="utf-8") as fh:
+                json.dump(scene, fh, ensure_ascii=False, indent=2)
+            log("已载入默认场景：时钟")
+        except OSError as exc:
             log(f"载入默认场景失败：{exc}")
 
-    def _library_seed_existing(self) -> None:
-        """「相册」分类还是空的时候，把当前壁纸和待机幻灯片里的图先收进去。"""
-        try:
-            if self.library_items():
-                return
-            paths = []
-            wp = self.wallpaper_file
-            if wp:
-                p = wp if os.path.isabs(wp) else data_path(wp)
-                if p and os.path.isfile(p):
-                    paths.append(p)
-            items = list(self.album_items or [])
-            for idx in range(min(len(items), 60)):
-                p = self._album_file_for(items, idx)
-                if p:
-                    paths.append(p)
-            if paths:
-                n = self.library_collect(paths)
-                if n:
-                    log(f"相册分类已收进 {n} 张（当前壁纸和待机幻灯片）")
-        except Exception as exc:  # noqa: BLE001
-            log(f"收集现有图片失败：{exc}")
-
-    def _migrate_official_plugins(self) -> None:
-        """已同步过的官方场景里，插件控件（时钟 / 天气等）当时没接上：一次性补上插件动作。
-        只补「没有动作」的键，不覆盖用户改过的内容；当前正在用的场景也同步改 config.json。"""
-        mark = self._official_mark_path()
-        try:
-            with open(mark, encoding="utf-8") as fh:
-                meta = json.load(fh)
-        except (OSError, ValueError):
-            return
-        if meta.get("pluginsMigrated") or not meta.get("names"):
-            return
-        try:
-            with open(CONFIG_PATH, encoding="utf-8-sig") as fh:
-                live = json.load(fh)
-        except (OSError, ValueError):
-            live = {}
-        plugins = official.PluginIndex(core.SD_ROOT)
-        rev = self._vk_reverse()
-        sources = {it["name"]: it for it in official.list_scene_sources()}
-        added_total = 0
-        for name in meta["names"]:
-            item = sources.get(name)
-            path = self._scene_path(name)
-            if not item or not os.path.isfile(path):
-                continue
-            try:
-                with open(path, encoding="utf-8-sig") as fh:
-                    scene = json.load(fh)
-                conv = official.convert_scene(item, plugins, core.SD_ROOT, rev)
-            except Exception as exc:  # noqa: BLE001
-                log(f"补全官方场景插件失败（{name}）：{exc}")
-                continue
-            targets = [scene["pages"]]
-            if live.get("activeScene") == name and isinstance(live.get("pages"), list):
-                targets.append(live["pages"])
-            added = 0
-            for pages in targets:
-                for i, page in enumerate(conv["pages"]):
-                    if i >= len(pages):
-                        break
-                    acts = pages[i].setdefault("actions", {})
-                    for key, spec in page["actions"].items():
-                        if spec.get("type") == "plugin" and str(key) not in acts:
-                            acts[str(key)] = dict(spec)
-                            added += 1
-            if added:
-                with open(path, "w", encoding="utf-8") as fh:
-                    json.dump(scene, fh, ensure_ascii=False, indent=2)
-                added_total += added
-        if live.get("pages") and added_total:
-            with self._save_lock:
-                tmp = CONFIG_PATH + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(live, fh, ensure_ascii=False, indent=2)
-                os.replace(tmp, CONFIG_PATH)
-        meta["pluginsMigrated"] = True
-        with open(mark, "w", encoding="utf-8") as fh:
-            json.dump(meta, fh, ensure_ascii=False)
-        log(f"官方场景插件控件补全：新增 {added_total} 个插件动作")
-
-    def _auto_sync_official(self) -> None:
-        """首次启动自动同步一次；之后用户删掉的官方场景不会再自己冒出来。"""
-        if os.path.isfile(self._official_mark_path()):
-            return
-        try:
-            self.sync_official_scenes()
-        except Exception as exc:  # noqa: BLE001
-            log(f"自动同步官方场景失败：{exc}")
-
     def _scene_usable(self, it: dict) -> bool:
-        """这个场景现在切得过去吗：停用的跳过，空相册 / 空场景也跳过。"""
+        """这个场景现在切得过去吗：停用的跳过，空场景也跳过。"""
         if it.get("muted"):
             return False
-        if it.get("sceneType") == "album":
-            return bool(self._album_scene_items(it["name"]))
         path = (os.path.join(SCENE_DIR, "__custom__.json")
                 if it.get("custom") else self._scene_path(it["name"]))
         data = self._scene_file_data(path)
@@ -1438,8 +909,6 @@ class ScenesMixin:
             val = self.clipboard.get(name)
             if val:
                 store[key] = copy.deepcopy(val)
-                if name == "action" and isinstance(store[key], dict) and store[key].get("type") == "plugin":
-                    store[key]["context"] = os.urandom(16).hex()
             else:
                 store.pop(key, None)
         self._save_config()
@@ -1516,13 +985,6 @@ class ScenesMixin:
             return
         kind = act.get("type") or "launch"
 
-        if kind == "plugin":
-            # 插件动作被设成短按 / 长按 / 双击时，这里补一对按下+松开，插件照常收到 keyDown / keyUp
-            self._plugin_key(key, act, 1)
-            self._plugin_key(key, act, 0)
-            log(f"按键 {key} → 插件 {act.get('plugin')}")
-            return
-
         if kind == "console":
             msg = self.console_action(str(act.get("op") or ""))
             log(f"按键 {key} → 控制台：{msg}")
@@ -1535,13 +997,7 @@ class ScenesMixin:
 
         if kind == "nav":
             name = act.get("name") or ""
-            if self.album_active() and self.album_scene_name and name in ("上一页", "下一页", "主页"):
-                # 相册场景里翻页就是翻图片：上一张 / 下一张 / 第一张
-                if name == "主页":
-                    self.album_goto(index=0)
-                else:
-                    self.album_goto(-1 if name == "上一页" else 1)
-            elif name in ("上一灯效页", "下一灯效页"):
+            if name in ("上一灯效页", "下一灯效页"):
                 self.effect_page_step(-1 if name == "上一灯效页" else 1)
             elif name in ("上一页", "下一页", "主页", "返回上级"):
                 self.add_nav_pages(name)
@@ -1742,19 +1198,21 @@ class ScenesMixin:
             return None
         return {"type": "launch", "path": path}
 
+    NAV_DEFAULTS = {16: "上一页", 17: "主页", 18: "下一页"}
+
     def reset_nav_key(self, key: int) -> bool:
         """把 16/17/18 还原成默认：只保留短按（上一页 / 主页 / 下一页）。"""
-        if key not in self.ALBUM_NAV:
+        if key not in self.NAV_DEFAULTS:
             return False
-        spec = {"type": "nav", "name": self.ALBUM_NAV[key]}
+        spec = {"type": "nav", "name": self.NAV_DEFAULTS[key]}
         layer = self._layer()
         if layer:
-            # 相册 / 灯效场景：还原成该场景类型的默认值
+            # 时钟场景：还原成该场景类型的默认值
             acts, gs = self._layer_defaults(layer["kind"])
             self._layer_set(key, acts.get(key), "")
             for g in ("long", "double"):
                 self._layer_set(key, (gs.get(key) or {}).get(g), g)
-            log(f"按键 {key} 已还原为{'相册' if layer['kind'] == 'album' else '灯效'}场景默认")
+            log(f"按键 {key} 已还原为时钟场景默认")
             return True
         self.key_gestures.pop(key, None)
         self.key_actions[key] = dict(spec)
@@ -1927,15 +1385,3 @@ class ScenesMixin:
             return None
         jpeg = item["jpeg"] if item["type"] == "image" else item["frames"][item["idx"]][0]
         return jpeg
-
-    @staticmethod
-    def _detect_official() -> bool:
-        try:
-            out = subprocess.run(
-                ["tasklist", "/FI", "IMAGENAME eq StreamDock.exe", "/NH"],
-                capture_output=True, text=True, timeout=3,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            ).stdout
-            return "StreamDock.exe" in out
-        except Exception:  # noqa: BLE001
-            return False

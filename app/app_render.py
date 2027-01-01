@@ -12,15 +12,11 @@ import sys
 import threading
 import time
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence
-import official
 
 from core import (  # noqa: F401
-    CROP_CACHE,
     GIF_CACHE,
     KEY_COUNT,
     KEY_SIZE,
-    LIB_THUMB_DIR,
-    PLUGIN_DATA,
     SCENE_DIR,
     UPLOAD_DIR,
     _touch,
@@ -139,14 +135,7 @@ class RenderMixin:
             parts = text.split("|")
             text = parts[int(act0.get("state") or 0) % len(parts)].strip()
         base = self._key_jpeg(key)
-        vis = self._plugin_vis(key)
-        flash = ""
-        if vis:
-            if vis.get("title") is not None:
-                text = str(vis["title"]).strip()
-            if vis.get("flash") and vis["flash"][1] > time.time():
-                flash = vis["flash"][0]
-        ck = (key, text, bg, fg, opacity, size, pos, hash(base) if base else 0, flash)
+        ck = (key, text, bg, fg, opacity, size, pos, hash(base) if base else 0)
         if ck in self._num_cache:
             return self._num_cache[ck]
 
@@ -162,9 +151,7 @@ class RenderMixin:
             d0.rounded_rectangle([1, 1, KEY_SIZE - 2, KEY_SIZE - 2], radius=8,
                                  outline=(max(bg[0], 30), max(bg[1], 36), max(bg[2], 48)), width=1)
 
-        img = self._draw_text(img, dict(style, text=text or ("" if base or vis else str(key))))
-        if flash:
-            img = self._draw_flash(img, flash)
+        img = self._draw_text(img, dict(style, text=text or ("" if base else str(key))))
 
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=92)
@@ -252,17 +239,6 @@ class RenderMixin:
     def _preview_source(self, src: str) -> str | None:
         """界面传来的预览来源 → 本机图片文件。只认这几种，不接受任意路径。"""
         src = src or ""
-        if src.startswith("pack:"):
-            pack_id, _, fname = src[5:].partition("/")
-            return self.icon_pack_file(pack_id, fname)
-        if src.startswith("lib:"):
-            return self.library_path(src[4:])
-        if src.startswith("plugin:"):
-            plugin_id, _, idx = src[7:].rpartition("/")
-            try:
-                return self.plugin_icon_path(plugin_id, int(idx))
-            except ValueError:
-                return None
         if src.startswith("asset:"):
             return asset_path(src[6:])
         if src.startswith("program:"):
@@ -277,12 +253,8 @@ class RenderMixin:
         if not path or not os.path.isfile(path):
             return False
         try:
-            img = official.read_image(path)
-            if img:
-                raw = img[1]
-            else:
-                with open(path, "rb") as fh:
-                    raw = fh.read()
+            with open(path, "rb") as fh:
+                raw = fh.read()
             with Image.open(io.BytesIO(raw)) as im:
                 rgb = ImageOps.fit(self._flat_rgb(im), (KEY_SIZE, KEY_SIZE), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
@@ -330,19 +302,10 @@ class RenderMixin:
                     self.device.send_image(k, self._render_key(k))
             self.device.refresh()
 
-    def _plugin_vis(self, key: int) -> dict | None:
-        spec = self.key_actions.get(key)
-        if isinstance(spec, dict) and spec.get("type") == "plugin":
-            return self.plugin_visual.get(spec.get("context") or "")
-        return None
-
     def _key_jpeg(self, key: int) -> bytes | None:
         pv = self.key_previews.get(key)
         if pv:
             return pv
-        vis = self._plugin_vis(key)
-        if vis and vis.get("jpeg"):
-            return vis["jpeg"]
         item = self.key_overrides.get(key)
         if not item:
             return None
@@ -361,15 +324,13 @@ class RenderMixin:
             pass
 
     def apply_keys(self) -> bool:
-        """先准备整组图和 GIF，再提交；切场景会取消旧相册任务。"""
+        """先准备整组图和 GIF，再提交。"""
         if getattr(self, "effect_active", lambda: False)():
             return False  # 灯效独占画面，普通按键后台重绘不得覆盖
-        self._cancel_album_push()
-        generation = self._album_generation
         rev = self.scene_rev
         images, styles = self.key_overrides, self.key_styles
         session = getattr(self.device, "session", 0)
-        cancelled = lambda: (generation != self._album_generation or rev != self.scene_rev
+        cancelled = lambda: (rev != self.scene_rev
                               or images is not self.key_overrides or styles is not self.key_styles
                               or session != getattr(self.device, "session", 0))
         if not self.device.connected or self.writes_paused or self.quiet or self.lighting_only or self.yielded:
@@ -437,11 +398,9 @@ class RenderMixin:
     # -- 动图：交给 SDK 原生播放 ------------------------------------------- #
     def _gif_allowed(self) -> bool:
         d = self.device
-        # 相册播放（in_standby）也允许：整屏只有相册这一组 GIF，没有按键动图和它抢
-        standby_ok = self.in_standby and self.preview_mode == "album"
         return bool(getattr(d, "gif_native", False) and d.connected
                     and not (self.writes_paused or self.quiet or self.lighting_only or self.yielded
-                             or self.screen_off or (self.in_standby and not standby_ok)))
+                             or self.screen_off or self.in_standby))
 
     def _gif_sync_session(self) -> None:
         """设备重连后 SDK 里的 GIF 已被清空，本地记录也要作废。"""
@@ -520,10 +479,7 @@ class RenderMixin:
             log(f"动图预渲染完成：新增 {made} 个")
 
     def _gif_want(self, key: int) -> str | None:
-        """这个键应该由 SDK 播哪个 GIF：插件发来的动图 > 插件静态图（不播）> 按键自己的动图。"""
-        vis = self._plugin_vis(key)
-        if vis and (vis.get("gif") or vis.get("jpeg")):
-            return vis.get("gif")
+        """这个键应该由 SDK 播哪个 GIF：按键自己的动图。"""
         return self._gif_path_for(key, self.key_overrides.get(key))
 
     def _gif_stop_all(self) -> None:
@@ -540,8 +496,7 @@ class RenderMixin:
     def _gif_start_all(self, want=None, cancelled=None) -> bool:
         with self._paint_lock, self._gif_lock:
             self._gif_sync_session()
-            # 相册动图由冻结的相册任务恢复，不能拿普通按键 GIF 盖回去。
-            if not self._gif_allowed() or self.album_active() or (cancelled and cancelled()):
+            if not self._gif_allowed() or (cancelled and cancelled()):
                 return False
             if want is None:
                 want = {}
@@ -606,8 +561,6 @@ class RenderMixin:
         """单个键换图 / 改标题：只动这一个键。要在写静态画面之前调用。"""
         with self._paint_lock, self._gif_lock:
             self._gif_sync_session()
-            if self.album_active():
-                return
             want = self._gif_want(key) if self._gif_allowed() and key not in self.key_previews else None
             old = self._gif_active.get(key)
             if old == want:
@@ -625,26 +578,16 @@ class RenderMixin:
 
     def apply_standby(self) -> bool:
         """待机：整屏铺壁纸（壁纸亮度在渲染层调暗，屏幕亮度保持正常）。"""
-        if self.preview_mode == "album":
-            self.preview_mode = "wallpaper"
         self.in_standby = True
         return self._push_canvas("待机图")
 
     def _cache_sweep_loop(self) -> None:
-        """缓存只增不减：动图缓存、旋转副本、相册缩略图、裁图临时目录、插件日志，定期清扫。"""
+        """缓存只增不减：动图缓存，定期清扫。"""
         time.sleep(60)
         while True:
             try:
                 in_use = set(self._gif_active.values())
-                for vis in list(self.plugin_visual.values()):
-                    if vis.get("gif"):
-                        in_use.add(vis["gif"])
-                report = {
-                    "动图缓存": sweep_dir(GIF_CACHE, 30, 300, keep=in_use),
-                    "相册缩略图": sweep_dir(LIB_THUMB_DIR, 60, 200),
-                    "裁图临时文件": sweep_dir(CROP_CACHE, 1, recursive=True),
-                    "插件旧日志": sweep_dir(os.path.join(PLUGIN_DATA, "logs"), 30),
-                }
+                report = {"动图缓存": sweep_dir(GIF_CACHE, 30, 300, keep=in_use)}
                 freed = {k: v for k, v in report.items() if v[0]}
                 if freed:
                     log("缓存清扫：" + "，".join(f"{k} {n} 个（{b / 1048576:.1f} MB）" for k, (n, b) in freed.items()))
@@ -668,10 +611,7 @@ class RenderMixin:
             try:
                 if getattr(self, "effect_active", lambda: False)():
                     continue  # 灯效场景有自己的保活和屏幕调度，不自动进入壁纸
-                if self.album_active():
-                    if self.device.connected and time.time() - self._last_paint > 25:
-                        self._push_album()       # 定期补一帧，避免设备自己睡过去
-                elif (self.autoblank_sec > 0 and not self.screen_off and not self.in_standby
+                if (self.autoblank_sec > 0 and not self.screen_off and not self.in_standby
                         and self.device.connected and not self.quiet and not self.yielded
                         and time.time() - self._last_activity > self.autoblank_sec):
                     # 自动息屏：空闲够久就把 15 个键刷黑 + 背光 0（按键通道还在，按任意键唤醒）
@@ -683,11 +623,7 @@ class RenderMixin:
                         and not self.in_standby and not self.screen_off
                         and self.device.connected and not self.quiet
                         and time.time() - self._last_activity > self.standby_sec):
-                    if self.standby_source == "album" and self.album_items:
-                        self._album_return = None          # 待机进的相册，按键回到原来的按键画面
-                        self.album_play()
-                    else:
-                        self.apply_standby()
+                    self.apply_standby()
                 elif (self.in_standby and self.device.connected
                       and time.time() - self._last_paint > 25):
                     # 长时间待机时定期补一帧，避免设备自己睡过去显示开机图
@@ -705,7 +641,6 @@ class RenderMixin:
         return self._black_frame
 
     def blank_screen(self) -> bool:
-        self._cancel_album_push()
         with self._paint_lock:
             return self._blank_screen_locked()
 

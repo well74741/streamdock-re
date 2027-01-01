@@ -186,7 +186,6 @@ class PagesMixin:
         self.key_actions = page["actions"]
         self.key_styles = page.setdefault("styles", {})
         self.key_gestures = page.setdefault("gestures", {})
-        self._plugin_sync()
 
     def goto_page(self, index: int) -> bool:
         if not self.pages:
@@ -279,9 +278,7 @@ class PagesMixin:
             self.go_home()
 
     def go_home(self) -> bool:
-        """「主页」键：回到当前场景的第一页；相册场景里是回到第一张图片。"""
-        if self.album_active():
-            return self.album_goto(index=0)
+        """「主页」键：回到当前场景的第一页。"""
         mains = self._main_pages()
         target = mains[0] if mains else 0
         if self.page == target:
@@ -350,16 +347,7 @@ class PagesMixin:
                 custom = lit.get("custom")
                 if isinstance(custom, list) and len(custom) == LED_COUNT:
                     self.lighting["custom"] = [[int(v) for v in c[:3]] for c in custom]
-            alb = cfg.get("album")
-            if isinstance(alb, dict):
-                self.album_items = [str(n) for n in (alb.get("items") or [])
-                                    if os.path.isfile(os.path.join(UPLOAD_DIR, os.path.basename(str(n))))]
-                self.album_slideshow = bool(alb.get("slideshow", True))
-                self.album_interval = max(2, min(600, int(alb.get("interval", 8))))
-                tr = str(alb.get("transition") or "fade")
-                self.album_transition = tr if tr in ALBUM_TRANSITIONS else "fade"
-                self.album_fit = "contain" if alb.get("fit") == "contain" else "cover"
-            self.standby_source = "album" if cfg.get("standbySource") == "album" else "wallpaper"
+            self.standby_source = "wallpaper"
             self.standby_brightness = max(0, min(100, int(cfg.get("standbyBrightness", 60))))
             self.custom_scene_name = str(cfg.get("customScene") or "自定义")[:40]
             self.active_scene = str(cfg.get("activeScene") or "")
@@ -422,10 +410,6 @@ class PagesMixin:
                             self.pages[0]["images"][int(key)] = data
                 self.page = 0
             self.led_reverse = bool(cfg.get("ledReverse", False))
-            root = str(cfg.get("officialRoot") or "")
-            if root and os.path.isdir(root):
-                core.SD_ROOT = root           # 拆模块后要改 core 里的那份，别的模块才看得到
-                self.official_root_cfg = root
             wp = cfg.get("wallpaper")
             if wp:
                 path = load_path(wp)
@@ -491,7 +475,6 @@ class PagesMixin:
                     if attempt == 2:
                         log(f"保存配置失败：{exc}")
                     time.sleep(0.05)
-        self._plugin_sync()
 
     def _save_config_locked(self) -> None:
         self._backup_config()
@@ -516,10 +499,6 @@ class PagesMixin:
             "keepAwake": self.keep_awake,
             "closeToTray": self.close_to_tray,
             "lighting": {k: self.lighting[k] for k in ("mode", "color", "speed", "brightness", "custom")},
-            "standbySource": self.standby_source,
-            "album": {"items": self.album_items, "slideshow": self.album_slideshow,
-                      "interval": self.album_interval, "transition": self.album_transition,
-                      "fit": self.album_fit},
             "pages": [
                 {
                     "id": p.get("id") or "",
@@ -535,8 +514,6 @@ class PagesMixin:
             ],
             "wallpaper": store_path(self.wallpaper_file) if self.wallpaper_file else "",
         }
-        if self.official_root_cfg:
-            cfg["officialRoot"] = self.official_root_cfg
         try:
             tmp = CONFIG_PATH + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:

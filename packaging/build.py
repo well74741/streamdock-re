@@ -3,13 +3,12 @@
     python packaging/build.py            # 检查环境 → 缺什么引导装什么 → 打包
     python packaging/build.py --yes      # 缺的依赖不问，直接装
     python packaging/build.py --check    # 只检查环境，不打包
-    python packaging/build.py --release  # 公开发布，只使用 HEAD 中的默认预设
 
 产物：dist/release/M18Console-Portable-<版本>.zip（绿色版，解压即用）
 
 步骤：
 1. PyInstaller 把 app/server.py 打成文件夹版程序（dist/M18Console/，含 Python 运行时、界面、默认壁纸）
-2. 把官方 WebSocket SDK（ws-sdk/）放到程序旁边；AI 接口 m18-mcp 也打成文件夹版放进 mcp/
+2. 把官方 WebSocket SDK（ws-sdk/）放到程序旁边
 3. 整个程序文件夹压成 M18Console-Portable-<版本>.zip
 
 不做安装程序（Setup.exe）：绿色版解压就能用，换电脑 / 换目录都不留注册表和快捷方式，也不需要管理员权限。
@@ -19,13 +18,11 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.request
 import webbrowser
@@ -199,40 +196,13 @@ def pyinstaller(*args: str) -> None:
          "--workpath", os.path.join(BUILD, "work"), "--specpath", BUILD, *args])
 
 
-def release_presets() -> str:
-    """公开发布只采用 HEAD 中的预设快照，不导出或覆盖本机用户场景。"""
-    data = subprocess.check_output(["git", "archive", "--format=tar", "HEAD", "app/presets"], cwd=ROOT)
-    target = os.path.join(BUILD, "release-presets")
-    os.makedirs(target, exist_ok=False)
-    prefix = "app/presets/"
-    count = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-        for member in archive.getmembers():
-            if member.isdir():
-                continue
-            if not member.isfile() or not member.name.startswith(prefix):
-                raise ValueError(f"预设快照含不支持的路径：{member.name}")
-            rel = member.name[len(prefix):]
-            if not rel or ".." in rel.split("/") or "\\" in rel or ":" in rel:
-                raise ValueError(f"预设快照路径无效：{member.name}")
-            path = os.path.join(target, *rel.split("/"))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with archive.extractfile(member) as source, open(path, "wb") as dest:
-                shutil.copyfileobj(source, dest)
-            count += 1
-    if not count:
-        raise ValueError("仓库中没有已提交的默认预设，停止发布打包")
-    print(f"默认场景：使用 HEAD 预设快照（{count} 个文件），不收集本机用户数据")
-    return target
-
-
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)   # 中文 / ✓ 在 GBK 控制台里不报错；逐行输出
     parser = argparse.ArgumentParser(description="打包 M18 控制台绿色版（解压即用的 zip）")
     parser.add_argument("--yes", "-y", action="store_true", help="缺少的依赖直接安装，不再询问")
     parser.add_argument("--check", action="store_true", help="只检查环境，不打包")
-    parser.add_argument("--release", action="store_true", help="公开发布：只打包 Git HEAD 中的默认预设，不导出本机场景")
+    parser.add_argument("--release", action="store_true", help="兼容旧用法（精简版不带预设文件，不再需要）")
     args = parser.parse_args()
     if not preflight(args.yes):
         return 1
@@ -242,21 +212,6 @@ def main() -> int:
         return 1
     t0 = time.time()
 
-    # 0) 默认场景：控制台正在跑时，把用户当前的场景（含相册场景和图片）导出成随包默认场景。
-    #     必须在 pyinstaller 之前：presets/ 是 --add-data 打进程序的。
-    #     控制台没开也能打包，只是不带当前场景（随包自带的「相册1 / 音乐控制台」仍在）。
-    presets = os.path.join(APP, "presets")
-    if args.release:
-        # 公开包不读取运行中的控制台；有未提交的本地预设也不混进发布包。
-        presets = release_presets()
-    else:
-        try:
-            sys.path.insert(0, HERE)
-            from export_presets import export_presets  # noqa: E402
-            print(f"默认场景：已导出 {export_presets()} 个（当前控制台里的场景会随包带给新用户）")
-        except Exception as exc:  # noqa: BLE001
-            print(f"默认场景：跳过（{exc}）")
-
     # 1) 程序本体（文件夹版，启动快、不会每次解压到临时目录）
     pyinstaller(
         "--name", "M18Console", "--windowed", "--onedir",
@@ -264,12 +219,7 @@ def main() -> int:
         "--distpath", DIST,
         "--paths", APP,
         "--add-data", f"{os.path.join(APP, 'ui')}{SEP}ui",
-        "--add-data", f"{os.path.join(APP, 'effect_guide.md')}{SEP}.",
         "--add-data", f"{os.path.join(APP, 'assets', 'wallpaper.jpg')}{SEP}assets",
-        # 官方内置插件（com.hotspot.streamdock.*）随包带走：对方没装官方驱动也能用
-        "--add-data", f"{os.path.join(APP, 'builtin-plugins')}{SEP}builtin-plugins",
-        # 默认场景（音乐控制台 / 相册1 + 相册图片）：首次运行时装进用户数据目录
-        "--add-data", f"{presets}{SEP}presets",
         "--add-data", f"{os.path.join(APP, 'icon.ico')}{SEP}.",
         "--add-data", f"{os.path.join(APP, 'icon.png')}{SEP}.",
         "--add-data", f"{os.path.join(APP, 'config.example.json')}{SEP}.",
@@ -277,7 +227,6 @@ def main() -> int:
         # 这里把它用到的标准库显式列上（少了 platform 会报 No module named 'platform'）
         "--hidden-import", "platform",
         "--hidden-import", "ctypes.util",
-        "--hidden-import", "PIL.ImageSequence",
         "--hidden-import", "tray",             # 托盘图标在函数里 import，显式列上更稳
         "--exclude-module", "tkinter",
         "--exclude-module", "numpy",          # Pillow 的可选依赖，控制台用不到（省 26 MB）
@@ -288,21 +237,6 @@ def main() -> int:
     # 2) 官方 WebSocket SDK 放在 exe 旁边（server.py 里 APP_DIR/ws-sdk）
     shutil.copytree(os.path.join(ROOT, "ws-sdk"), os.path.join(app_dir, "ws-sdk"))
 
-    # 2b) MCP 服务：给 Codex / DeepSeek Harness / Claude 等 AI 智能体用（带控制台、走标准输入输出）。
-    #     文件夹版放在 mcp/ 子目录（不用单文件版：单文件启动要解压到临时目录，会被安全软件拦）
-    pyinstaller(
-        "--name", "m18-mcp", "--console", "--onedir",
-        "--icon", os.path.join(APP, "icon.ico"),
-        "--distpath", os.path.join(BUILD, "mcp"),
-        "--paths", APP, "--hidden-import", "version",
-        "--exclude-module", "tkinter", "--exclude-module", "numpy", "--exclude-module", "PIL",
-        "--add-data", f"{os.path.join(APP, 'plugin_guide.md')}{SEP}.",
-        "--add-data", f"{os.path.join(APP, 'effect_guide.md')}{SEP}.",
-        os.path.join(APP, "mcp_server.py"),
-    )
-    shutil.copytree(os.path.join(BUILD, "mcp", "m18-mcp"), os.path.join(app_dir, "mcp"))
-    for doc in (os.path.join(ROOT, "AGENTS.md"), os.path.join(APP, "plugin_guide.md")):
-        shutil.copyfile(doc, os.path.join(app_dir, os.path.basename(doc)))
     # 给拿到压缩包的人看的使用说明（系统要求、首次使用、连不上设备怎么办）
     shutil.copyfile(os.path.join(HERE, "使用说明.txt"), os.path.join(app_dir, "使用说明.txt"))
 

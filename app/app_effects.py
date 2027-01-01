@@ -1,7 +1,6 @@
 """浏览器灯效会话：屏幕/LED 接管、有界帧管线、独立后台宿主。
 
-不执行用户代码，不负责场景持久化，也不自动注册 HTTP 路由。
-路由、生命周期和安全响应头的接法见 effect_guide.md。
+精简版：只运行随包的内置时钟（ui/effect-clock.js），不采集电脑音频。
 """
 from __future__ import annotations
 
@@ -23,12 +22,19 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 from core import KEY_GAP, KEY_POINTS, KEY_SIZE, LED_POINTS
-from audio_loopback import AudioLoopback
+
+class _SilentAudio:
+    """精简版不采集电脑音频（时钟用不到）：接口保留，永远返回空。"""
+    def start(self): pass
+    def stop(self): pass
+    def snapshot(self): return {}
 
 MAX_EFFECT_BODY = 512 * 1024
 HOST_CSP = ("default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; "
             "img-src 'none'; style-src 'none'; base-uri 'none'; form-action 'none'; "
             "frame-ancestors 'none'")
+
+
 # Worker 的 CSP 必须在 JS 的 HTTP 响应头上；不能只依赖宿主的 meta 标签。
 WORKER_CSP = ("default-src 'none'; script-src 'unsafe-eval'; connect-src 'none'; "
               "worker-src 'none'; child-src 'none'; base-uri 'none'")
@@ -51,11 +57,6 @@ def effect_asset(path):
              "Permissions-Policy": "microphone=(), camera=(), geolocation=(), usb=()"})
 
 
-def effect_guide():
-    """返回纯中文文档，不加 JSON 包装；不读取用户数据。"""
-    return (Path(__file__).parent / "effect_guide.md").read_text(encoding="utf-8")
-
-
 def find_effect_browser():
     for path in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                  r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -66,18 +67,22 @@ def find_effect_browser():
     return None
 
 
+class _JobBasic(C.Structure):
+    _fields_ = [("process_time", C.c_int64), ("job_time", C.c_int64),
+                ("flags", C.c_uint32), ("min_ws", C.c_size_t), ("max_ws", C.c_size_t),
+                ("active", C.c_uint32), ("affinity", C.c_size_t),
+                ("priority", C.c_uint32), ("scheduling", C.c_uint32)]
+
+
+class _JobExtended(C.Structure):
+    _fields_ = [("basic", _JobBasic), ("io", C.c_uint64 * 6),
+                ("process_memory", C.c_size_t), ("job_memory", C.c_size_t),
+                ("peak_process", C.c_size_t), ("peak_job", C.c_size_t)]
+
+
 class _BrowserJob:
     """只收本次 Popen 的进程子树，避免 taskkill 枚举/WMI 卡顿和根进程退出后的孤儿。"""
     def __init__(self, proc):
-        class Basic(C.Structure):
-            _fields_ = [("process_time", C.c_int64), ("job_time", C.c_int64),
-                        ("flags", C.c_uint32), ("min_ws", C.c_size_t), ("max_ws", C.c_size_t),
-                        ("active", C.c_uint32), ("affinity", C.c_size_t),
-                        ("priority", C.c_uint32), ("scheduling", C.c_uint32)]
-        class Extended(C.Structure):
-            _fields_ = [("basic", Basic), ("io", C.c_uint64 * 6),
-                        ("process_memory", C.c_size_t), ("job_memory", C.c_size_t),
-                        ("peak_process", C.c_size_t), ("peak_job", C.c_size_t)]
         self.kernel = C.WinDLL("kernel32", use_last_error=True)
         self.kernel.CreateJobObjectW.argtypes = [C.c_void_p, C.c_wchar_p]
         self.kernel.CreateJobObjectW.restype = C.c_void_p
@@ -89,7 +94,7 @@ class _BrowserJob:
         self.kernel.CloseHandle.restype = C.c_int
         self.handle = self.kernel.CreateJobObjectW(None, None)
         if self.handle:
-            info = Extended()
+            info = _JobExtended()
             info.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if (not self.kernel.SetInformationJobObject(self.handle, 9, C.byref(info), C.sizeof(info))
                     or not self.kernel.AssignProcessToJobObject(self.handle, int(proc._handle))):
@@ -107,7 +112,7 @@ def effect_browser_job(proc):
         try:
             job = _BrowserJob(proc)
             return job if job.handle else None
-        except OSError:
+        except Exception:
             return None
     return None
 
@@ -129,7 +134,7 @@ class EffectsMixin:
         self._effect_proc = None
         self._effect_job = None
         self._effect_profile = None
-        self._effect_audio = AudioLoopback()
+        self._effect_audio = _SilentAudio()
         self._effect_events = collections.deque(maxlen=128)
         self._effect_logs = collections.deque(maxlen=200)
         self._effect_logs_seq = 0
@@ -191,10 +196,6 @@ class EffectsMixin:
     def _stop_effect_runtime(self, *, restore=False):
         return self.stop_effect(restore=restore)
 
-    @staticmethod
-    def effect_guide():
-        return effect_guide()
-
     def effect_active(self):
         return bool(getattr(self, "_effect_active", False))
 
@@ -205,7 +206,7 @@ class EffectsMixin:
         name = str(scene.get("name") or "灯效场景")[:120]
         code = scene.get("code")
         if code is None:
-            code = (Path(__file__).parent / "ui" / "effect-pad.js").read_text(encoding="utf-8")
+            code = (Path(__file__).parent / "ui" / "effect-clock.js").read_text(encoding="utf-8")
         if not isinstance(code, str) or not code.strip() or len(code.encode("utf-8")) > 128 * 1024:
             raise ValueError("灯效代码不能为空且不能超过 128 KiB")
         with self._effect_lifecycle:
