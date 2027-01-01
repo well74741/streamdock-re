@@ -511,7 +511,7 @@ def action_label(spec: dict) -> str:
     if kind == "hotkey":
         return spec.get("keys", "")
     if kind == "hold":
-        return "按住：" + str(spec.get("keys", ""))
+        return "按住 " + str(spec.get("keys", ""))
     if kind == "media":
         return MEDIA_LABELS.get(spec.get("action", ""), ("", ""))[1]
     if kind == "macro":

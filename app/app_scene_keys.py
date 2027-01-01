@@ -182,9 +182,9 @@ class SceneKeysMixin:
         """时钟场景里按键执行这一层的动作（和普通场景同一套短按 / 长按 / 双击判定）。"""
         act = self._key_action(key)
         g = self._key_gesture(key)
-        if isinstance(act, dict) and act.get("type") == "hold" and not (g.get("long") or g.get("double")):
-            # 「按住热键」（对讲机式）：按下不抬起、松开抬起
-            self._hold_input(key, state, act)
+        if isinstance(g.get("long"), dict) and g["long"].get("type") == "hold":
+            # 长按 =「按住热键」：按下即生效、松开结束；短按 / 双击自动屏蔽
+            self._hold_input(key, state, g["long"])
             return
         if g.get("long") or g.get("double"):
             self._gesture(key, state, g)

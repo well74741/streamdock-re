@@ -105,9 +105,9 @@ class ScenesMixin:
             return
         act = self.key_actions.get(key)
         g = self.key_gestures.get(key) or {}
-        if isinstance(act, dict) and act.get("type") == "hold" and not (g.get("long") or g.get("double")):
-            # 「按住热键」：按下即把组合键按下不放、松开抬起（对讲机式）
-            self._hold_input(key, state, act)
+        if isinstance(g.get("long"), dict) and g["long"].get("type") == "hold":
+            # 长按 =「按住热键」：按下即生效、松开结束；这个键的短按 / 双击自动屏蔽
+            self._hold_input(key, state, g["long"])
             return
         if not (g.get("long") or g.get("double")):
             # 只有短按：按下立即执行，零延迟
@@ -949,9 +949,9 @@ class ScenesMixin:
     DOUBLE_GAP_SEC = 0.3
 
     def _hold_input(self, key: int, state: int, act: dict) -> None:
-        """「按住热键」（对讲机式）：
-        单段 `f9`  —— 按下时把组合键按下不放，松开时抬起（可配合语音软件的「按键说话」）；
-        两段 `a | b` —— 按下时打一次 a、松开时打一次 b（例如系统麦克风静音切换热键，按下取消静音、松开恢复静音）。
+        """「按住热键」（长按专用，按住生效、松开结束）：
+        单段 `w`  —— 按下时把热键按下不放，松开时抬起（例如长按油门、按住说话）；
+        两段 `a | b` —— 按下时打一次 a、松开时打一次 b（例如系统麦克风静音切换热键）。
         """
         raw = str(act.get("keys") or "").strip()
         parts = [p.strip() for p in raw.split("|") if p.strip()]
@@ -1316,9 +1316,11 @@ class ScenesMixin:
         action = self._build_action(spec)
         if action is None:
             return False
+        gesture = spec.get("gesture")
+        if action.get("type") == "hold" and gesture != "long":
+            return False                    # 「按住热键」只能设在长按上
         if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
             self._release_held(key)
-        gesture = spec.get("gesture")
         if self._layer():
             # 相册 / 灯效场景的按键动作存在场景文件里，不碰底层普通场景
             return self._layer_set(key, action, gesture if gesture in ("long", "double") else "")

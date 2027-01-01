@@ -952,7 +952,8 @@ async function pendingDraftsPrompt() {
 function selectKey(n) {
   /* 预保存：换键不清未保存的草稿和预览（每个键各存各的），回来还在 */
   if (n !== selectedKey) {
-    editGesture = "press";                          // 换键时回到「短按」
+    // 换键时回到「短按」；如果这个键的长按是「按住热键」，短按/双击已被屏蔽，直接看长按
+    editGesture = longIsHold(n) ? "long" : "press";
   }
   selectedKey = n;
   refreshCells();
@@ -1049,7 +1050,7 @@ const VALUE_TYPES = {
   url: "网址，如 https://example.com",
   hotkey: "组合键，如 ctrl+shift+s（可点「录制热键」）",
   toggle: "两个组合键用 | 隔开，如 ctrl+m | ctrl+shift+m（录制两次）",
-  hold: "按住时生效、松开结束：单段如 f9（按住不放、松开抬起）；按一下 / 松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
+  hold: "按住该键时把组合键按下不放、松开时抬起：如 f9、w（按住说话 / 长按油门）；按一下、松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
   text: "要输入的文字，\\n 表示换行",
   mouse: "坐标 x,y（可空：在当前鼠标位置操作）",
   close: "进程名，如 notepad.exe；留空 = 关闭当前前台窗口",
@@ -1143,7 +1144,7 @@ function draftLabel(d) {
   if (t === "console") return `控制台：${CONSOLE_LABELS[d.console] || d.console}`;
   if (t === "folder") return `文件夹：${val || "文件夹"}`;
   if (t === "hotkey" || t === "toggle") return val;
-  if (t === "hold") return `按住：${val}`;
+  if (t === "hold") return `按住 ${val}`;
   if (t === "text") return val;
   if (t === "mouse") return `鼠标：${d.mouse}`;
   if (t === "window") return `窗口：${d.window}`;
@@ -1214,6 +1215,29 @@ function gestureView(n, g) {
   return state?.keyGestures?.[n]?.[g] || null;
 }
 
+// 这个键的长按是不是「按住热键」（按住生效、松开结束）—— 是的话短按 / 双击自动屏蔽
+function longIsHold(n) {
+  if (!n) return false;
+  const d = draftsFor(n).long;
+  if (d) return d.type === "hold";
+  const v = gestureView(n, "long");
+  return !!v && v.type === "hold";
+}
+
+// 长按 =「按住热键」时，短按 / 双击两个页签置灰屏蔽
+function syncGestureTabs(n) {
+  const holdMask = longIsHold(n);
+  document.querySelectorAll("#sel-gesture button").forEach((b) => {
+    const g = b.dataset.g;
+    const blocked = holdMask && g !== "long";
+    b.disabled = blocked;
+    b.classList.toggle("masked", blocked);
+    b.title = blocked ? "长按已设为「按住热键」，短按和双击自动屏蔽"
+      : g === "press" ? "按一下"
+        : g === "long" ? (holdMask ? "按住生效，松开结束" : "按住 0.5 秒") : "快速按两下";
+  });
+}
+
 function applyTypeVisibility(t) {
   const show = (sel, on) => { const el = $(sel); if (el) el.hidden = !on; };
   show("#row-value", t in VALUE_TYPES);
@@ -1237,6 +1261,13 @@ function applyTypeVisibility(t) {
   show("#row-text-opts", t === "text");
   show("#editor-actions-row", ["hotkey", "toggle", "hold", "media", "nav", "mouse", "scene", "console", "launch", "sound", "window", "folder"].includes(t));
   if (t !== "hotkey" && t !== "toggle" && t !== "hold") $("#sel-record")?.classList.remove("on");
+  // 「按住热键」只出现在长按菜单里
+  const holdOpt = document.querySelector('#sel-type option[value="hold"]');
+  const holdAllowed = editGesture === "long";
+  if (holdOpt) {
+    holdOpt.hidden = !holdAllowed;
+    holdOpt.disabled = !holdAllowed;
+  }
 }
 
 function fillSceneSelect(selected) {
@@ -1250,6 +1281,7 @@ function fillActionForm(n) {
   const view = gestureView(n, editGesture);
   const d = draft || viewToDraft(view);
   let t = d.type;
+  if (t === "hold" && editGesture !== "long") t = "hotkey";   // 1.0.23 的旧配置：按住热键只在长按里
   $("#sel-type").value = t;
   $("#sel-value").value = ["nav", "media", "macro", "scene", "window"].includes(t) ? "" : (d.value || "");
   $("#sel-macro").value = t === "macro" ? (d.macro || "") : "";
@@ -1274,6 +1306,7 @@ function fillActionForm(n) {
     b.classList.toggle("has", !!gestureView(n, g) && g !== "press");
     b.classList.toggle("dirty", !!draftsFor(selectedKey)[g]);
   });
+  syncGestureTabs(n);
   applyTypeVisibility(t);
   const dirtyBtn = $("#sel-save-top");
   if (dirtyBtn) dirtyBtn.classList.toggle("dirty", draftsCount(selectedKey) > 0);
@@ -1392,6 +1425,10 @@ function renderEditor() {
       : "拖图片换画面；拖程序 / 快捷方式 / 脚本 / 文件夹绑定动作，按下即打开。";
   if (draftsCount(selectedKey)) hint = "有未保存的改动 —— 点右上角「保存」生效。" + hint;
   if (pend) hint = "已经放到这个键上了：标题 / 颜色可以直接改，点右上角「保存」写进按键（点空白处或换键就撤销）。" + hint;
+  if (longIsHold(selectedKey)) {
+    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。"
+      + (draftsCount(selectedKey) ? " 有未保存的改动，点右上角「保存」生效。" : "");
+  }
   $("#sel-hint").textContent = hint;
 }
 
@@ -2270,6 +2307,7 @@ function bindUI() {
   $("#sel-type").addEventListener("change", () => {
     if (selectedKey) rememberFormDraft(selectedKey, editGesture);
     applyTypeVisibility($("#sel-type").value);
+    renderEditor();          // 切到「按住热键」时立刻把短按 / 双击置灰、更新提示
   });
   $("#sel-secret").addEventListener("change", () => applyTypeVisibility($("#sel-type").value));
   document.querySelectorAll("#sel-gesture button").forEach((b) => {
