@@ -1050,7 +1050,7 @@ const VALUE_TYPES = {
   url: "网址，如 https://example.com",
   hotkey: "组合键，如 ctrl+shift+s（可点「录制热键」）",
   toggle: "两个组合键用 | 隔开，如 ctrl+m | ctrl+shift+m（录制两次）",
-  hold: "按住该键时把组合键按下不放、松开时抬起：如 f9、w，或者只按修饰键 ctrl+win（按住说话 / 长按油门）；按一下、松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
+  hold: "按住生效、松开还原：f9、ctrl+win（纯修饰键混搭都行）；可直接手填",
   text: "要输入的文字，\\n 表示换行",
   mouse: "坐标 x,y（可空：在当前鼠标位置操作）",
   close: "进程名，如 notepad.exe；留空 = 关闭当前前台窗口",
@@ -1426,7 +1426,7 @@ function renderEditor() {
   if (draftsCount(selectedKey)) hint = "有未保存的改动 —— 点右上角「保存」生效。" + hint;
   if (pend) hint = "已经放到这个键上了：标题 / 颜色可以直接改，点右上角「保存」写进按键（点空白处或换键就撤销）。" + hint;
   if (longIsHold(selectedKey)) {
-    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。可以只填修饰键组合，如 ctrl+win（按住说话 / 长按油门）。"
+    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。可以只填修饰键组合，如 ctrl+win（按住说话 / 长按油门）。「值」能直接手填；录制时若被输入法或系统热键（如微信输入法的 Ctrl+Win 语音）抢走录不到，请停止录制后手填，或换一组快捷键。"
       + (draftsCount(selectedKey) ? " 有未保存的改动，点右上角「保存」生效。" : "");
   }
   $("#sel-hint").textContent = hint;
@@ -2460,10 +2460,27 @@ function bindUI() {
     recording = !recording;
     holdRecordMods = null;
     $("#sel-record").classList.toggle("on", recording);
-    if (recording) toast("按下要录制的组合键（Esc 取消）", 2500);
+    if (recording) toast("按下要录制的组合键（Esc 取消；输入法占用时可直接在「值」里手填）", 3000);
   });
+  // 录制中又点进输入框/下拉框：说明想手填，结束录制，把按键让给输入框
+  document.addEventListener("focusin", (e) => {
+    if (!recording) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) {
+      recording = false;
+      holdRecordMods = null;
+      $("#sel-record").classList.remove("on");
+    }
+  }, true);
   document.addEventListener("keydown", (e) => {
     if (!recording) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) {
+      recording = false;
+      holdRecordMods = null;
+      $("#sel-record").classList.remove("on");
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     if (e.key === "Escape") {
