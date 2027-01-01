@@ -593,12 +593,10 @@ class EffectsMixin:
                     ok = self._clear_effect_leds(frame)
                 else:
                     hw = self._to_hw(frame)
-                    # 一帧里既有亮灯又有暗灯时先清再设：固件对单独的 [0,0,0] 可能不生效，会留下旧颜色
-                    partial = any(not any(rgb) for rgb in frame)
-                    if partial and hasattr(self.device, "set_leds_with_clear"):
-                        ok = bool(self.device.set_leds_with_clear(hw))
-                    else:
-                        ok = bool(self.device.set_leds(hw))
+                    # 与普通场景的灯光引擎走同一条写入路径（setSingleLedColor 24 颗）。
+                    # 之前对「部分灯珠是黑色」的帧改用「清空 + 全灯黑 + 再写色」三连发，
+                    # 流光每帧都有暗灯，会一直走那条路，设备上灯带反而不动。
+                    ok = bool(self.device.set_leds(hw))
                 if ok:
                     self._effect_led_hash = digest
                     self._effect_metrics["leds"] += 1
