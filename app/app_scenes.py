@@ -1224,7 +1224,14 @@ class ScenesMixin:
             return {"type": "hotkey", "keys": keys} if keys else None
         if kind == "hold":
             parts = [k.strip() for k in str(spec.get("keys") or "").split("|") if k.strip()]
-            if not parts or len(parts) > 2 or any(parse_hotkey(p) is None for p in parts):
+            if not parts or len(parts) > 2:
+                return None
+            # 单段：按下不放、松开抬起，允许只有修饰键（ctrl+win 这类）
+            if len(parts) == 1:
+                if parse_hotkey(parts[0], allow_mod_only=True) is None:
+                    return None
+            # 两段：按下 / 松开各打一次完整组合键，必须有一个非修饰键
+            elif any(parse_hotkey(p) is None for p in parts):
                 return None
             return {"type": "hold", "keys": " | ".join(parts)}
         if kind == "toggle":

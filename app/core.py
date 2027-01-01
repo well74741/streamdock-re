@@ -233,11 +233,18 @@ def _split_combo(combo: str) -> list:
     return parts
 
 
-def parse_hotkey(combo: str) -> tuple[list[int], list[int]] | None:
-    """组合键字符串 → (修饰键 vks, 按键 vks)。无法识别返回 None。"""
+def parse_hotkey(combo: str, allow_mod_only: bool = False) -> tuple[list[int], list[int]] | None:
+    """组合键字符串 → (修饰键 vks, 按键 vks)。无法识别返回 None。
+
+    allow_mod_only=True 时允许只有修饰键（如 ctrl+win），用于「按住热键」：
+    例如微信输入法按住语音、长按油门，这种组合没有主键。
+    """
     parts = _split_combo(combo)
     if not parts:
         return None
+    raw = combo.replace(" ", "").lower()
+    if raw.endswith("+") and parts[-1] != "+" and not parts[-1].endswith("+"):
+        return None        # ctrl+ 这种多写了一个加号的不完整写法（ctrl++ 才是 Ctrl 加「+」键）
     vks = []
     for p in parts:
         if p in VK_NAMES:
@@ -251,13 +258,13 @@ def parse_hotkey(combo: str) -> tuple[list[int], list[int]] | None:
     mods = [v for v in vks if v in (0x11, 0x10, 0x12, 0x5B)]
     keys = [v for v in vks if v not in mods]
     if not keys:
-        return None
+        return (mods, []) if (allow_mod_only and mods) else None
     return mods, keys
 
 
 def hotkey_down(combo: str) -> bool:
     """按住热键：把修饰键和主键按下、不抬起（松开时用 hotkey_up）。"""
-    parsed = parse_hotkey(combo)
+    parsed = parse_hotkey(combo, allow_mod_only=True)
     if parsed is None:
         return False
     mods, keys = parsed
@@ -273,7 +280,7 @@ def hotkey_down(combo: str) -> bool:
 
 def hotkey_up(combo: str) -> bool:
     """抬起 hotkey_down 按住的组合键（按键先抬、修饰键后抬）。"""
-    parsed = parse_hotkey(combo)
+    parsed = parse_hotkey(combo, allow_mod_only=True)
     if parsed is None:
         return False
     mods, keys = parsed

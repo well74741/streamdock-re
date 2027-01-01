@@ -1050,7 +1050,7 @@ const VALUE_TYPES = {
   url: "网址，如 https://example.com",
   hotkey: "组合键，如 ctrl+shift+s（可点「录制热键」）",
   toggle: "两个组合键用 | 隔开，如 ctrl+m | ctrl+shift+m（录制两次）",
-  hold: "按住该键时把组合键按下不放、松开时抬起：如 f9、w（按住说话 / 长按油门）；按一下、松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
+  hold: "按住该键时把组合键按下不放、松开时抬起：如 f9、w，或者只按修饰键 ctrl+win（按住说话 / 长按油门）；按一下、松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
   text: "要输入的文字，\\n 表示换行",
   mouse: "坐标 x,y（可空：在当前鼠标位置操作）",
   close: "进程名，如 notepad.exe；留空 = 关闭当前前台窗口",
@@ -1426,7 +1426,7 @@ function renderEditor() {
   if (draftsCount(selectedKey)) hint = "有未保存的改动 —— 点右上角「保存」生效。" + hint;
   if (pend) hint = "已经放到这个键上了：标题 / 颜色可以直接改，点右上角「保存」写进按键（点空白处或换键就撤销）。" + hint;
   if (longIsHold(selectedKey)) {
-    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。"
+    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。可以只填修饰键组合，如 ctrl+win（按住说话 / 长按油门）。"
       + (draftsCount(selectedKey) ? " 有未保存的改动，点右上角「保存」生效。" : "");
   }
   $("#sel-hint").textContent = hint;
@@ -2399,6 +2399,7 @@ function bindUI() {
       } else if (!failed) {
         failed = {
           toggle: "双状态热键要填两个组合键，用 | 隔开",
+          hold: "按住热键要填组合键（如 ctrl+win、f9），两段写法用 | 隔开",
           sound: "找不到这个音频文件",
           text: "要输入的文字不能为空",
         }[d.type] || "路径不存在或内容为空";
@@ -2452,9 +2453,12 @@ function bindUI() {
   $("#sel-text").addEventListener("input", pushStyle);
   $("#sel-text").addEventListener("compositionend", pushStyle);
 
-  let recording = false;  $("#sel-record").addEventListener("click", () => {
+  let recording = false;
+  let holdRecordMods = null;   // 「按住热键」录制中只按了修饰键时，先记着，松手才确认
+  $("#sel-record").addEventListener("click", () => {
     if (!selectedKey) return;
     recording = !recording;
+    holdRecordMods = null;
     $("#sel-record").classList.toggle("on", recording);
     if (recording) toast("按下要录制的组合键（Esc 取消）", 2500);
   });
@@ -2464,23 +2468,38 @@ function bindUI() {
     e.stopPropagation();
     if (e.key === "Escape") {
       recording = false;
+      holdRecordMods = null;
       $("#sel-record").classList.remove("on");
       return;
+    }
+    const isHold = $("#sel-type").value === "hold";
+    // 用物理键位 e.code 而不是 e.key：Shift+1 录成 shift+1 而不是 shift+!
+    const k = codeToKeyName(e.code);
+    if (!k && isHold) {
+      // 「按住热键」允许只按修饰键（如 ctrl+win 按住说话、长按油门）：先预览，全部松开时再确认
+      const mods = [];
+      if (e.ctrlKey) mods.push("ctrl");
+      if (e.shiftKey) mods.push("shift");
+      if (e.altKey) mods.push("alt");
+      if (e.metaKey) mods.push("win");
+      if (mods.length) {
+        holdRecordMods = mods;
+        $("#sel-value").value = mods.join("+");
+        return;
+      }
     }
     const parts = [];
     if (e.ctrlKey) parts.push("ctrl");
     if (e.shiftKey) parts.push("shift");
     if (e.altKey) parts.push("alt");
     if (e.metaKey) parts.push("win");
-    // 用物理键位 e.code 而不是 e.key：Shift+1 录成 shift+1 而不是 shift+!
-    const k = codeToKeyName(e.code);
     if (k) parts.push(k);
     const fnKey = /^f\d+$/.test(k || "");
-    const isHold = $("#sel-type").value === "hold";
     if (!k || (!isHold && parts.length < 2 && !fnKey)) {
       toast(k ? "至少要包含一个修饰键（Ctrl/Alt/Shift/Win），F 键除外" : "这个键暂不支持", 1600);
       return;
     }
+    holdRecordMods = null;
     const combo = parts.join("+");
     if ($("#sel-type").value === "toggle") {
       const cur = $("#sel-value").value.split("|").map((x) => x.trim()).filter(Boolean);
@@ -2493,6 +2512,19 @@ function bindUI() {
     applyTypeVisibility($("#sel-type").value);
     recording = false;
     $("#sel-record").classList.remove("on");
+  }, true);
+
+  // 只按了修饰键（ctrl+win 之类）：等所有修饰键都松开以后，把记下的组合填进去
+  document.addEventListener("keyup", (e) => {
+    if (!recording || !holdRecordMods) return;
+    if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    const combo = holdRecordMods.join("+");
+    holdRecordMods = null;
+    $("#sel-value").value = combo;
+    applyTypeVisibility($("#sel-type").value);
+    recording = false;
+    $("#sel-record").classList.remove("on");
+    toast(`已录：${combo}`, 1500);
   }, true);
 
 
