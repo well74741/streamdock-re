@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Stream Dock M18 控制台</title>
   <link rel="icon" href="icon.ico" />
-<link rel="stylesheet" href="style.css?v=20270101slim10" />
+    <link rel="stylesheet" href="style.css?v=20270101slim11" />
 </head>
 <body>
 <div class="app">
@@ -146,7 +146,11 @@
                 </div>
                 <div class="kv-line" id="row-value">
                   <span>值</span>
-                  <input id="sel-value" class="sel-input" placeholder="路径 / 网址 / ctrl+shift+s" />
+                  <span class="val-row">
+                    <input id="sel-value" class="sel-input" placeholder="路径 / 网址 / ctrl+shift+s" />
+                    <button type="button" class="seg small" id="sel-record" hidden
+                      title="按一次组合键，自动填进左边的「值」">录制热键</button>
+                  </span>
                 </div>
                 <div class="kv-line" id="row-hk" hidden>
                   <span>快速选</span>
@@ -203,7 +207,6 @@
                   </span>
                 </div>
                 <div class="actions" id="editor-actions-row">
-                  <button class="seg small" id="sel-record">录制热键</button>
                   <select id="sel-media" class="sel-input" hidden>
                     <option value="playpause">播放 / 暂停</option>
                     <option value="next">下一首</option>
@@ -429,6 +432,6 @@
   </main>
 </div>
 <small class="author-credit" id="author-credit" title="作者">guoqing.wu</small>
-    <script src="app.js?v=20270101slim12"></script>
+    <script src="app.js?v=20270101slim13"></script>
 </body>
 </html>

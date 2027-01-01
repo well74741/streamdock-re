@@ -1265,7 +1265,7 @@ function applyTypeVisibility(t) {
   show("#sel-open-folder", t === "folder" && fv?.type === "folder");
   show("#row-macro", t === "macro");
   show("#row-text-opts", t === "text");
-  show("#editor-actions-row", ["hotkey", "toggle", "hold", "media", "nav", "mouse", "scene", "console", "launch", "sound", "window", "folder"].includes(t));
+  show("#editor-actions-row", ["media", "nav", "mouse", "scene", "console", "launch", "sound", "window", "folder"].includes(t));
   if (t !== "hotkey" && t !== "toggle" && t !== "hold") $("#sel-record")?.classList.remove("on");
   // 「按住热键」只出现在长按菜单里
   const holdOpt = document.querySelector('#sel-type option[value="hold"]');
@@ -2641,7 +2641,7 @@ function bindUI() {
     recording = !recording;
     holdRecordMods = null;
     $("#sel-record").classList.toggle("on", recording);
-    if (recording) toast("按下要录制的组合键（Esc 取消）；录不到就停止录制，用上面的 Ctrl / Shift / Alt / Win 按钮点选", 3200);
+    if (recording) toast("按下要录制的组合键（Esc 取消）；录不到就再点一下按钮停止，用下面「快速选」的 Ctrl / Shift / Alt / Win 点选，或者直接手填「值」", 3600);
   });
   // 录制中又点进输入框/下拉框：说明想手填，结束录制，把按键让给输入框
   document.addEventListener("focusin", (e) => {
