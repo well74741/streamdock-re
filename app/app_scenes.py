@@ -39,6 +39,9 @@ from core import (  # noqa: F401
     foreground_app,
     log,
     mouse_action,
+    hotkey_down,
+    hotkey_up,
+    parse_hotkey,
     send_hotkey,
     type_text,
     window_action,
@@ -102,6 +105,10 @@ class ScenesMixin:
             return
         act = self.key_actions.get(key)
         g = self.key_gestures.get(key) or {}
+        if isinstance(act, dict) and act.get("type") == "hold" and not (g.get("long") or g.get("double")):
+            # 「按住热键」：按下即把组合键按下不放、松开抬起（对讲机式）
+            self._hold_input(key, state, act)
+            return
         if not (g.get("long") or g.get("double")):
             # 只有短按：按下立即执行，零延迟
             if state == 1:
@@ -642,6 +649,7 @@ class ScenesMixin:
         name = self._canonical_scene(name)
         if not name:
             return False
+        self._release_all_held()
         # 无效目标不停止当前灯效，不把旧按键配置临时写回灯效场景。
         target_data = self._scene_file_data(os.path.join(SCENE_DIR, "__custom__.json")
                                            if name == self.custom_scene_name else self._scene_path(name))
@@ -872,6 +880,7 @@ class ScenesMixin:
         top = KEY_COUNT + 3
         if a == b or not (1 <= a <= top) or not (1 <= b <= top):
             return False
+        self._release_all_held()
         for store in (self.key_overrides, self.key_actions, self.key_styles, self.key_gestures):
             va, vb = store.get(a), store.get(b)
             if vb is None:
@@ -902,6 +911,8 @@ class ScenesMixin:
     def paste_key(self, key: int) -> bool:
         if not self.clipboard or not (1 <= key <= KEY_COUNT + 3):
             return False
+        if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
+            self._release_held(key)
         for name, store in (("image", self.key_overrides),
                             ("action", self.key_actions),
                             ("style", self.key_styles),
@@ -920,6 +931,8 @@ class ScenesMixin:
     def clear_key_all(self, key: int) -> bool:
         if not (1 <= key <= KEY_COUNT + 3):
             return False
+        if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
+            self._release_held(key)
         self.key_overrides.pop(key, None)
         self.key_actions.pop(key, None)
         self.key_styles.pop(key, None)
@@ -934,6 +947,53 @@ class ScenesMixin:
 
     LONG_PRESS_SEC = 0.5
     DOUBLE_GAP_SEC = 0.3
+
+    def _hold_input(self, key: int, state: int, act: dict) -> None:
+        """「按住热键」（对讲机式）：
+        单段 `f9`  —— 按下时把组合键按下不放，松开时抬起（可配合语音软件的「按键说话」）；
+        两段 `a | b` —— 按下时打一次 a、松开时打一次 b（例如系统麦克风静音切换热键，按下取消静音、松开恢复静音）。
+        """
+        raw = str(act.get("keys") or "").strip()
+        parts = [p.strip() for p in raw.split("|") if p.strip()]
+        if not parts:
+            return
+        held = getattr(self, "_held_hotkeys", None)
+        if held is None:
+            held = self._held_hotkeys = {}
+        if len(parts) > 1:
+            combo = parts[0] if state == 1 else parts[1]
+            ok = send_hotkey(combo)
+            log(f"按键 {key} → 按住热键 {combo}（{'按下' if state == 1 else '松开'}）" + ("✓" if ok else "✗ 组合键无法识别"))
+            return
+        combo = parts[0]
+        if state == 1:
+            if key in held:                       # 没收到上次的松开，先把旧键抬起来
+                self._release_held(key)
+            ok = hotkey_down(combo)
+            if ok:
+                held[key] = combo
+            log(f"按键 {key} → 按住热键 {combo}（按下）" + ("✓" if ok else "✗ 组合键无法识别"))
+        else:
+            if held.pop(key, None) is None:
+                return
+            ok = hotkey_up(combo)
+            log(f"按键 {key} → 松开热键 {combo}（抬起）" + ("✓" if ok else "✗ 组合键无法识别"))
+
+    def _release_held(self, key: int) -> None:
+        held = getattr(self, "_held_hotkeys", None)
+        if not held:
+            return
+        combo = held.pop(key, None)
+        if combo:
+            hotkey_up(combo)
+
+    def _release_all_held(self) -> None:
+        """场景 / 页码 / 动作变了或程序要退出：把还按着的热键全部抬起来，免得系统里卡键。"""
+        held = getattr(self, "_held_hotkeys", None)
+        if not held:
+            return
+        for k in list(held):
+            self._release_held(k)
 
     def _gesture(self, key: int, state: int, g: dict) -> None:
         """设了长按 / 双击的键：长按 ≥0.5 秒触发长按；两次点击间隔 <0.3 秒触发双击；否则是短按。"""
@@ -984,6 +1044,13 @@ class ScenesMixin:
         if not act:
             return
         kind = act.get("type") or "launch"
+
+        if kind == "hold":
+            # 直接进 _run_action（模拟按键，或把 hold 设成了长按 / 双击）：当作按一下第一段热键
+            combo = str(act.get("keys") or "").split("|")[0].strip()
+            ok = send_hotkey(combo) if combo else False
+            log(f"按键 {key} → 热键 {combo}（单次）" + ("✓" if ok else "✗ 组合键无法识别"))
+            return
 
         if kind == "console":
             msg = self.console_action(str(act.get("op") or ""))
@@ -1155,6 +1222,11 @@ class ScenesMixin:
         if kind == "hotkey":
             keys = str(spec.get("keys") or "").strip()
             return {"type": "hotkey", "keys": keys} if keys else None
+        if kind == "hold":
+            parts = [k.strip() for k in str(spec.get("keys") or "").split("|") if k.strip()]
+            if not parts or len(parts) > 2 or any(parse_hotkey(p) is None for p in parts):
+                return None
+            return {"type": "hold", "keys": " | ".join(parts)}
         if kind == "toggle":
             keys = [k.strip() for k in str(spec.get("keys") or "").split("|") if k.strip()]
             return {"type": "toggle", "keys": keys[:2], "state": 0} if len(keys) >= 2 else None
@@ -1204,6 +1276,8 @@ class ScenesMixin:
         """把 16/17/18 还原成默认：只保留短按（上一页 / 主页 / 下一页）。"""
         if key not in self.NAV_DEFAULTS:
             return False
+        if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
+            self._release_held(key)
         spec = {"type": "nav", "name": self.NAV_DEFAULTS[key]}
         layer = self._layer()
         if layer:
@@ -1242,6 +1316,8 @@ class ScenesMixin:
         action = self._build_action(spec)
         if action is None:
             return False
+        if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
+            self._release_held(key)
         gesture = spec.get("gesture")
         if self._layer():
             # 相册 / 灯效场景的按键动作存在场景文件里，不碰底层普通场景
@@ -1359,6 +1435,8 @@ class ScenesMixin:
         self.broadcast({"type": "scene", "name": name, "ok": ok})
 
     def clear_key_action(self, key: int, gesture: str = "") -> bool:
+        if getattr(self, "_held_hotkeys", None) and key in self._held_hotkeys:
+            self._release_held(key)
         if gesture in ("long", "double"):
             return self.clear_key_gesture(key, gesture)
         if self._layer():

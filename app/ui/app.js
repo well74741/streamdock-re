@@ -1049,6 +1049,7 @@ const VALUE_TYPES = {
   url: "网址，如 https://example.com",
   hotkey: "组合键，如 ctrl+shift+s（可点「录制热键」）",
   toggle: "两个组合键用 | 隔开，如 ctrl+m | ctrl+shift+m（录制两次）",
+  hold: "按住时生效、松开结束：单段如 f9（按住不放、松开抬起）；按一下 / 松一下各打一次热键则用 | 隔开，如 win+alt+k | win+alt+k",
   text: "要输入的文字，\\n 表示换行",
   mouse: "坐标 x,y（可空：在当前鼠标位置操作）",
   close: "进程名，如 notepad.exe；留空 = 关闭当前前台窗口",
@@ -1112,7 +1113,7 @@ function specFromDraft(d, key, gesture) {
   const val = (d.value || "").trim();
   if (t === "folder") spec.name = val || "文件夹";
   else if (t === "nav") spec.name = d.nav;
-  else if (t === "hotkey" || t === "toggle") spec.keys = val;
+  else if (t === "hotkey" || t === "toggle" || t === "hold") spec.keys = val;
   else if (t === "media") spec.action = d.media;
   else if (t === "macro") spec.macro = d.macro;
   else if (t === "url") spec.url = val;
@@ -1142,6 +1143,7 @@ function draftLabel(d) {
   if (t === "console") return `控制台：${CONSOLE_LABELS[d.console] || d.console}`;
   if (t === "folder") return `文件夹：${val || "文件夹"}`;
   if (t === "hotkey" || t === "toggle") return val;
+  if (t === "hold") return `按住：${val}`;
   if (t === "text") return val;
   if (t === "mouse") return `鼠标：${d.mouse}`;
   if (t === "window") return `窗口：${d.window}`;
@@ -1227,14 +1229,14 @@ function applyTypeVisibility(t) {
   show("#sel-scene", t === "scene");
   show("#sel-console", t === "console");
   show("#sel-window", t === "window");
-  show("#sel-record", t === "hotkey" || t === "toggle");
+  show("#sel-record", t === "hotkey" || t === "toggle" || t === "hold");
   show("#sel-pick", t === "launch" || t === "sound");
   const fv = selectedKey ? gestureView(selectedKey, editGesture) : null;
   show("#sel-open-folder", t === "folder" && fv?.type === "folder");
   show("#row-macro", t === "macro");
   show("#row-text-opts", t === "text");
-  show("#editor-actions-row", ["hotkey", "toggle", "media", "nav", "mouse", "scene", "console", "launch", "sound", "window", "folder"].includes(t));
-  if (t !== "hotkey" && t !== "toggle") $("#sel-record")?.classList.remove("on");
+  show("#editor-actions-row", ["hotkey", "toggle", "hold", "media", "nav", "mouse", "scene", "console", "launch", "sound", "window", "folder"].includes(t));
+  if (t !== "hotkey" && t !== "toggle" && t !== "hold") $("#sel-record")?.classList.remove("on");
 }
 
 function fillSceneSelect(selected) {
@@ -1368,7 +1370,7 @@ function renderEditor() {
   fill("#sel-pos", st.pos || "center");
 
   $("#sel-action").textContent = !act ? "未绑定"
-    : type === "nav" ? `导航：${act}` : `打开：${act}`;
+    : type === "nav" ? `导航：${act}` : type === "hold" ? `${act}` : `打开：${act}`;
   $("#sel-image").textContent = isNav ? "导航键无屏幕"
     : ((img || pend?.src) ? "单独图片 / 动图" : "无（标题 / 编号）");
 
@@ -2436,7 +2438,8 @@ function bindUI() {
     const k = codeToKeyName(e.code);
     if (k) parts.push(k);
     const fnKey = /^f\d+$/.test(k || "");
-    if (!k || (parts.length < 2 && !fnKey)) {
+    const isHold = $("#sel-type").value === "hold";
+    if (!k || (!isHold && parts.length < 2 && !fnKey)) {
       toast(k ? "至少要包含一个修饰键（Ctrl/Alt/Shift/Win），F 键除外" : "这个键暂不支持", 1600);
       return;
     }
@@ -2447,7 +2450,7 @@ function bindUI() {
       if (cur.length !== 1) toast("已录第 1 个，再点「录制热键」录第 2 个", 1800);
     } else {
       $("#sel-value").value = combo;
-      $("#sel-type").value = "hotkey";
+      if ($("#sel-type").value !== "hold") $("#sel-type").value = "hotkey";
     }
     applyTypeVisibility($("#sel-type").value);
     recording = false;

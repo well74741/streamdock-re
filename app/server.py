@@ -350,6 +350,10 @@ def _shutdown() -> None:
         if TRAY is not None:
             TRAY.stop()
         if APP is not None:
+            try:
+                APP._release_all_held()      # 还按着的热键先抬起来，免得系统里卡键
+            except Exception:  # noqa: BLE001
+                pass
             APP.close_effects()
             APP._gif_stop_all()          # SDK 进程不一定随我们退出，别让它继续播旧动图
             APP.device.disconnect()

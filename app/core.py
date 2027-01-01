@@ -233,11 +233,11 @@ def _split_combo(combo: str) -> list:
     return parts
 
 
-def send_hotkey(combo: str) -> bool:
-    """用 Win32 keybd_event 发一组组合键，例如 ctrl+shift+s。"""
+def parse_hotkey(combo: str) -> tuple[list[int], list[int]] | None:
+    """组合键字符串 → (修饰键 vks, 按键 vks)。无法识别返回 None。"""
     parts = _split_combo(combo)
     if not parts:
-        return False
+        return None
     vks = []
     for p in parts:
         if p in VK_NAMES:
@@ -247,11 +247,52 @@ def send_hotkey(combo: str) -> bool:
         elif len(p) == 1 and (p.isalnum()):
             vks.append(ord(p.upper()))
         else:
-            return False
+            return None
     mods = [v for v in vks if v in (0x11, 0x10, 0x12, 0x5B)]
     keys = [v for v in vks if v not in mods]
     if not keys:
+        return None
+    return mods, keys
+
+
+def hotkey_down(combo: str) -> bool:
+    """按住热键：把修饰键和主键按下、不抬起（松开时用 hotkey_up）。"""
+    parsed = parse_hotkey(combo)
+    if parsed is None:
         return False
+    mods, keys = parsed
+    try:
+        for m in mods:
+            _key_event(m, up=False)
+        for k in keys:
+            _key_event(k, up=False)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def hotkey_up(combo: str) -> bool:
+    """抬起 hotkey_down 按住的组合键（按键先抬、修饰键后抬）。"""
+    parsed = parse_hotkey(combo)
+    if parsed is None:
+        return False
+    mods, keys = parsed
+    try:
+        for k in reversed(keys):
+            _key_event(k, up=True)
+        for m in reversed(mods):
+            _key_event(m, up=True)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def send_hotkey(combo: str) -> bool:
+    """用 Win32 keybd_event 发一组组合键，例如 ctrl+shift+s。"""
+    parsed = parse_hotkey(combo)
+    if parsed is None:
+        return False
+    mods, keys = parsed
     try:
         for m in mods:
             _key_event(m, up=False)
@@ -469,6 +510,8 @@ def action_label(spec: dict) -> str:
         return spec.get("name", "")
     if kind == "hotkey":
         return spec.get("keys", "")
+    if kind == "hold":
+        return "按住：" + str(spec.get("keys", ""))
     if kind == "media":
         return MEDIA_LABELS.get(spec.get("action", ""), ("", ""))[1]
     if kind == "macro":

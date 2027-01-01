@@ -190,6 +190,7 @@ class PagesMixin:
     def goto_page(self, index: int) -> bool:
         if not self.pages:
             return False
+        self._release_all_held()
         index = max(0, min(len(self.pages) - 1, index))
         if index == self.page:
             return False
