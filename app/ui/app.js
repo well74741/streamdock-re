@@ -189,7 +189,12 @@ function hardenBrowser() {
     if (isEl(e.target) && e.target.closest(".ring-board .cell, .ring-btn, .key-menu, #sel-thumb, .lib-menu")) return;
     e.preventDefault();
   }, { capture: true });
-  document.addEventListener("selectstart", noDefault, { capture: true });
+  document.addEventListener("selectstart", (e) => {
+    // 输入框里要能正常用鼠标拖选 / Ctrl+A 全选，否则快捷键和路径改起来很别扭
+    if (isEl(e.target) && e.target.closest("input, textarea")) return;
+    e.preventDefault();
+    return false;
+  }, { capture: true });
   document.addEventListener("dragstart", (e) => {
     // 右键按住时不启动任何原生拖动；其余只允许显式标记 draggable 的元素
     if (rightHeld || (e.buttons & 2)) { e.preventDefault(); return; }
@@ -1254,6 +1259,7 @@ function applyTypeVisibility(t) {
   show("#sel-console", t === "console");
   show("#sel-window", t === "window");
   show("#sel-record", t === "hotkey" || t === "toggle" || t === "hold");
+  show("#row-hk", t === "hotkey" || t === "toggle" || t === "hold");
   show("#sel-pick", t === "launch" || t === "sound");
   const fv = selectedKey ? gestureView(selectedKey, editGesture) : null;
   show("#sel-open-folder", t === "folder" && fv?.type === "folder");
@@ -1268,6 +1274,151 @@ function applyTypeVisibility(t) {
     holdOpt.hidden = !holdAllowed;
     holdOpt.disabled = !holdAllowed;
   }
+  syncHkFromValue();
+}
+
+/* ------------------------------------------------------------------ 快捷键构造器（鼠标点选，不用键盘录入） */
+let hkMods = new Set();
+let hkMain = "";
+let hkSeg = 0;
+const HK_MODS = ["ctrl", "shift", "alt", "win"];
+const HK_KEY_GROUPS = [
+  ["功能键", Array.from({ length: 24 }, (_, i) => `f${i + 1}`)],
+  ["字母", Array.from({ length: 26 }, (_, i) => String.fromCharCode(97 + i))],
+  ["数字", Array.from({ length: 10 }, (_, i) => String(i))],
+  ["方向 / 控制键", ["space", "enter", "tab", "esc", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right"]],
+  ["符号键", ["-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "`"]],
+];
+const HK_MAIN_LABEL = {
+  space: "空格 Space", enter: "回车 Enter", tab: "Tab", esc: "Esc", backspace: "退格 Backspace",
+  delete: "Delete", insert: "Insert", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown",
+  up: "↑", down: "↓", left: "←", right: "→",
+};
+
+function fillHkMainOptions() {
+  const sel = $("#hk-main");
+  if (!sel || sel.dataset.filled) return;
+  sel.dataset.filled = "1";
+  let html = `<option value="">（不加主键 · 仅修饰键）</option>`;
+  for (const [label, keys] of HK_KEY_GROUPS) {
+    html += `<optgroup label="${label}">`
+      + keys.map((k) => `<option value="${escHtml(k)}">${escHtml(HK_MAIN_LABEL[k] || k.toUpperCase())}</option>`).join("")
+      + `</optgroup>`;
+  }
+  sel.innerHTML = html;
+}
+
+function parseComboParts(combo) {
+  const raw = String(combo || "").replace(/\s+/g, "").toLowerCase();
+  const mods = [];
+  let main = "";
+  if (!raw) return { mods, main };
+  for (const p of raw.split("+")) {
+    if (!p) continue;
+    const m = p === "control" ? "ctrl" : (p === "meta" || p === "cmd" || p === "windows" || p === "os") ? "win" : p;
+    if (HK_MODS.includes(m) && !main && !mods.includes(m)) mods.push(m);
+    else main = main ? `${main}+${p}` : p;
+  }
+  return { mods, main };
+}
+
+function hkComboValid(type, segs) {
+  for (const s of segs) {
+    const { mods, main } = parseComboParts(s);
+    if (!mods.length && !main) return false;
+    if (type === "hold") continue;                       // 按住热键：只按修饰键也行
+    if (mods.length && main) continue;                   // 修饰键 + 主键
+    if (!mods.length && /^f\d{1,2}$/.test(main)) continue;   // 单独的 F 键
+    return false;
+  }
+  return true;
+}
+
+function syncHkFromValue() {
+  const t = $("#sel-type")?.value || "none";
+  const showHk = t === "hotkey" || t === "toggle" || t === "hold";
+  const row = $("#row-hk");
+  if (row) row.hidden = !showHk;
+  if (!showHk) return;
+  fillHkMainOptions();
+  const raw = $("#sel-value").value || "";
+  let segs = t === "toggle" ? raw.split("|").map((x) => x.trim()) : [raw.trim()];
+  if (t === "toggle") {
+    while (segs.length < 2) segs.push("");
+    hkSeg = Math.max(0, Math.min(1, hkSeg));
+  } else hkSeg = 0;
+  const cur = segs[hkSeg] || "";
+  const { mods, main } = parseComboParts(cur);
+  hkMods = new Set(mods);
+  hkMain = main || "";
+  document.querySelectorAll("#hk-mods button").forEach((b) => {
+    b.classList.toggle("on", hkMods.has(b.dataset.mod));
+  });
+  const sel = $("#hk-main");
+  let extra = sel.querySelector("option[data-extra]");
+  if (main && !Array.from(sel.options).some((o) => o.value === main)) {
+    if (!extra) {
+      extra = document.createElement("option");
+      extra.dataset.extra = "1";
+      sel.appendChild(extra);
+    }
+    extra.value = main;
+    extra.textContent = main;
+  } else if (extra) extra.remove();
+  sel.value = hkMain;
+  const segBox = $("#hk-seg");
+  if (segBox) {
+    segBox.hidden = t !== "toggle";
+    segBox.querySelectorAll("button").forEach((b) => b.classList.toggle("on", Number(b.dataset.seg) === hkSeg));
+  }
+  const warn = $("#hk-warn");
+  if (warn) {
+    let msg = "";
+    if (t === "toggle") {
+      if (segs[0] || segs[1]) {
+        if (!hkComboValid("toggle", [segs[0] || "", segs[1] || ""])) {
+          msg = "双状态热键要两段都填：每段都要有修饰键 + 主键（或单独的 F 键）";
+        }
+      }
+    } else if (cur && !hkComboValid(t, [cur])) {
+      msg = t === "hold"
+        ? "只按修饰键也行（如 Ctrl + Win）；或者再选一个主键"
+        : "除了修饰键还要选一个主键（字母 / 数字 / 功能键 / 其他键）";
+    }
+    warn.textContent = msg;
+    warn.hidden = !msg;
+  }
+}
+
+function hkCurrentCombo() {
+  return [...HK_MODS.filter((m) => hkMods.has(m)), ...(hkMain ? [hkMain] : [])].join("+");
+}
+
+function writeHkValue() {
+  const t = $("#sel-type").value;
+  const el = $("#sel-value");
+  const combo = hkCurrentCombo();
+  if (t === "toggle") {
+    const segs = el.value.split("|").map((x) => x.trim());
+    while (segs.length < 2) segs.push("");
+    segs[hkSeg] = combo;
+    const a = segs[0] || "";
+    const b = segs[1] || "";
+    el.value = (!a && !b) ? "" : (hkSeg === 1 || b) ? `${a} | ${b}` : a;
+  } else {
+    el.value = combo;
+  }
+  if (selectedKey) rememberFormDraft(selectedKey, editGesture);
+  paintDraftMarks();
+  syncHkFromValue();
+}
+
+/* 录制 / 手填后统一从这里写「值」：补发 input 事件，草稿立刻记住，不会被状态刷新冲掉 */
+function setComboInput(v) {
+  const el = $("#sel-value");
+  if (!el) return;
+  el.value = v;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 function fillSceneSelect(selected) {
@@ -1426,8 +1577,12 @@ function renderEditor() {
   if (draftsCount(selectedKey)) hint = "有未保存的改动 —— 点右上角「保存」生效。" + hint;
   if (pend) hint = "已经放到这个键上了：标题 / 颜色可以直接改，点右上角「保存」写进按键（点空白处或换键就撤销）。" + hint;
   if (longIsHold(selectedKey)) {
-    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。可以只填修饰键组合，如 ctrl+win（按住说话 / 长按油门）。「值」能直接手填；录制时若被输入法或系统热键（如微信输入法的 Ctrl+Win 语音）抢走录不到，请停止录制后手填，或换一组快捷键。"
+    hint = "长按 =「按住热键」：按下即生效（不用等 0.5 秒），松开结束；这个键的短按和双击已自动屏蔽。可以只填修饰键组合，如 ctrl+win（按住说话 / 长按油门）。不用键盘录入也行：在「快速选」里点 Ctrl、Win 两个按钮，主键选「不加主键」即可；「值」也能直接手填。"
       + (draftsCount(selectedKey) ? " 有未保存的改动，点右上角「保存」生效。" : "");
+  }
+  const curType = $("#sel-type").value;
+  if ((curType === "hotkey" || curType === "toggle") && !hint.includes("快速选")) {
+    hint += " 快捷键不用键盘录入：在「快速选」里点修饰键按钮 + 选主键，自动填进「值」。";
   }
   $("#sel-hint").textContent = hint;
 }
@@ -2305,9 +2460,30 @@ function bindUI() {
     if (selectedKey) rememberFormDraft(selectedKey, editGesture);
   });
   $("#sel-type").addEventListener("change", () => {
+    hkSeg = 0;
     if (selectedKey) rememberFormDraft(selectedKey, editGesture);
     applyTypeVisibility($("#sel-type").value);
     renderEditor();          // 切到「按住热键」时立刻把短按 / 双击置灰、更新提示
+  });
+  // 快捷键构造器：鼠标点修饰键 + 选主键，结果直接写进「值」（不用键盘录入，也不受输入法影响）
+  fillHkMainOptions();
+  document.querySelectorAll("#hk-mods button").forEach((b) => {
+    b.addEventListener("click", () => {
+      const m = b.dataset.mod;
+      hkMain = $("#hk-main").value || "";
+      if (hkMods.has(m)) hkMods.delete(m); else hkMods.add(m);
+      writeHkValue();
+    });
+  });
+  $("#hk-main")?.addEventListener("change", () => {
+    hkMain = $("#hk-main").value || "";
+    writeHkValue();
+  });
+  document.querySelectorAll("#hk-seg button").forEach((b) => {
+    b.addEventListener("click", () => {
+      hkSeg = Number(b.dataset.seg) || 0;
+      syncHkFromValue();
+    });
   });
   $("#sel-secret").addEventListener("change", () => applyTypeVisibility($("#sel-type").value));
   document.querySelectorAll("#sel-gesture button").forEach((b) => {
@@ -2326,9 +2502,14 @@ function bindUI() {
       if (!selectedKey) return;
       rememberFormDraft(selectedKey, editGesture);
       paintDraftMarks();
+      if (sel === "#sel-value") syncHkFromValue();
     };
     el.addEventListener("input", snap);
     el.addEventListener("change", snap);
+  });
+  // 切换页签 / 换键时回到「第 1 段」
+  document.querySelectorAll("#sel-gesture button").forEach((b) => {
+    b.addEventListener("click", () => { hkSeg = 0; });
   });
   $("#sel-pick").addEventListener("click", async () => {
     const r = await post("/api/dialog/pick", { mode: "file" });
@@ -2460,7 +2641,7 @@ function bindUI() {
     recording = !recording;
     holdRecordMods = null;
     $("#sel-record").classList.toggle("on", recording);
-    if (recording) toast("按下要录制的组合键（Esc 取消；输入法占用时可直接在「值」里手填）", 3000);
+    if (recording) toast("按下要录制的组合键（Esc 取消）；录不到就停止录制，用上面的 Ctrl / Shift / Alt / Win 按钮点选", 3200);
   });
   // 录制中又点进输入框/下拉框：说明想手填，结束录制，把按键让给输入框
   document.addEventListener("focusin", (e) => {
@@ -2492,38 +2673,38 @@ function bindUI() {
     const isHold = $("#sel-type").value === "hold";
     // 用物理键位 e.code 而不是 e.key：Shift+1 录成 shift+1 而不是 shift+!
     const k = codeToKeyName(e.code);
-    if (!k && isHold) {
-      // 「按住热键」允许只按修饰键（如 ctrl+win 按住说话、长按油门）：先预览，全部松开时再确认
-      const mods = [];
-      if (e.ctrlKey) mods.push("ctrl");
-      if (e.shiftKey) mods.push("shift");
-      if (e.altKey) mods.push("alt");
-      if (e.metaKey) mods.push("win");
-      if (mods.length) {
-        holdRecordMods = mods;
-        $("#sel-value").value = mods.join("+");
+    const mods = [];
+    if (e.ctrlKey) mods.push("ctrl");
+    if (e.shiftKey) mods.push("shift");
+    if (e.altKey) mods.push("alt");
+    if (e.metaKey) mods.push("win");
+    if (!k) {
+      // 只按下了修饰键：先等等主键，不弹「不支持」、也不结束录制
+      if (!mods.length) {
+        toast("这个键暂不支持", 1600);                    // 既不是修饰键也不认识（如 CapsLock 之外的少见键）
         return;
       }
+      if (isHold) {
+        // 「按住热键」允许只按修饰键（如 ctrl+win 按住说话、长按油门）：先预览，全部松开时再确认
+        holdRecordMods = mods;
+        setComboInput(mods.join("+"));
+      }
+      return;
     }
-    const parts = [];
-    if (e.ctrlKey) parts.push("ctrl");
-    if (e.shiftKey) parts.push("shift");
-    if (e.altKey) parts.push("alt");
-    if (e.metaKey) parts.push("win");
-    if (k) parts.push(k);
-    const fnKey = /^f\d+$/.test(k || "");
-    if (!k || (!isHold && parts.length < 2 && !fnKey)) {
-      toast(k ? "至少要包含一个修饰键（Ctrl/Alt/Shift/Win），F 键除外" : "这个键暂不支持", 1600);
+    const parts = mods.concat(k);
+    const fnKey = /^f\d+$/.test(k);
+    if (!isHold && parts.length < 2 && !fnKey) {
+      toast("至少要包含一个修饰键（Ctrl/Alt/Shift/Win），F 键除外", 1600);
       return;
     }
     holdRecordMods = null;
     const combo = parts.join("+");
     if ($("#sel-type").value === "toggle") {
       const cur = $("#sel-value").value.split("|").map((x) => x.trim()).filter(Boolean);
-      $("#sel-value").value = (cur.length === 1 ? [cur[0], combo] : [combo]).join(" | ");
+      setComboInput((cur.length === 1 ? [cur[0], combo] : [combo]).join(" | "));
       if (cur.length !== 1) toast("已录第 1 个，再点「录制热键」录第 2 个", 1800);
     } else {
-      $("#sel-value").value = combo;
+      setComboInput(combo);
       if ($("#sel-type").value !== "hold") $("#sel-type").value = "hotkey";
     }
     applyTypeVisibility($("#sel-type").value);
@@ -2537,7 +2718,7 @@ function bindUI() {
     if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
     const combo = holdRecordMods.join("+");
     holdRecordMods = null;
-    $("#sel-value").value = combo;
+    setComboInput(combo);
     applyTypeVisibility($("#sel-type").value);
     recording = false;
     $("#sel-record").classList.remove("on");

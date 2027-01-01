@@ -1,11 +1,11 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Stream Dock M18 控制台</title>
   <link rel="icon" href="icon.ico" />
-<link rel="stylesheet" href="style.css?v=20270101slim9" />
+<link rel="stylesheet" href="style.css?v=20270101slim10" />
 </head>
 <body>
 <div class="app">
@@ -147,6 +147,23 @@
                 <div class="kv-line" id="row-value">
                   <span>值</span>
                   <input id="sel-value" class="sel-input" placeholder="路径 / 网址 / ctrl+shift+s" />
+                </div>
+                <div class="kv-line" id="row-hk" hidden>
+                  <span>快速选</span>
+                  <div class="hk-build">
+                    <span class="hk-mods" id="hk-mods" title="点一下选中 / 取消这个修饰键">
+                      <button type="button" class="seg small" data-mod="ctrl">Ctrl</button>
+                      <button type="button" class="seg small" data-mod="shift">Shift</button>
+                      <button type="button" class="seg small" data-mod="alt">Alt</button>
+                      <button type="button" class="seg small" data-mod="win">Win</button>
+                    </span>
+                    <select id="hk-main" class="sel-input" title="主键"></select>
+                    <span class="hk-seg" id="hk-seg" hidden>
+                      <button type="button" class="seg small on" data-seg="0">第 1 段</button>
+                      <button type="button" class="seg small" data-seg="1">第 2 段</button>
+                    </span>
+                    <span class="hk-warn" id="hk-warn" hidden></span>
+                  </div>
                 </div>
                 <div class="kv-line">
                   <span>标题</span>
@@ -412,6 +429,6 @@
   </main>
 </div>
 <small class="author-credit" id="author-credit" title="作者">guoqing.wu</small>
-    <script src="app.js?v=20270101slim11"></script>
+    <script src="app.js?v=20270101slim12"></script>
 </body>
 </html>

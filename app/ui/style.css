@@ -1527,3 +1527,12 @@ html, body { overflow: hidden; height: 100%; }
 .key-layer #sel-thumb { pointer-events: none; opacity: .55; }
 /* 屏幕被整屏画面占用：配色 / 文字样式没意义，收起来 */
 .key-layer .kv-line:has(#sel-fg), .key-layer .kv-line:has(#sel-opacity) { display: none; }
+
+/* ---- 快捷键构造器（鼠标点选修饰键 + 主键） ---- */
+.hk-build { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hk-mods, .hk-seg { display: inline-flex; gap: 4px; }
+.hk-mods .seg.small, .hk-seg .seg.small { padding: 3px 8px; font-size: 11.5px; }
+.hk-mods .seg.on, .hk-seg .seg.on { background: #dbe7fb; border-color: #a9c5f4; color: #1f5fd0; font-weight: 600; }
+#hk-main { flex: 1 1 96px; min-width: 96px; max-width: 160px; }
+.hk-warn { flex-basis: 100%; color: #b4621b; font-size: 11.5px; line-height: 1.5; }
+.hk-seg[hidden], .hk-warn[hidden], #row-hk[hidden] { display: none; }
