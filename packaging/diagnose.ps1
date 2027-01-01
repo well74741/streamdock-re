@@ -1,4 +1,4 @@
-﻿# M18 控制台 · 运行被拦截时的诊断（由「诊断.bat」调用，也可以把 exe 拖到「诊断.bat」上）
+# M18 控制台 · 运行被拦截时的诊断（由「诊断.bat」调用，也可以把 exe 拖到「诊断.bat」上）
 param([string[]]$Paths = @())
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -34,7 +34,7 @@ if ($allowed.Count) { Write-Host "  已允许的程序：" ($allowed -join '；'
 # ---------------------------------------------------------------- 最近的拦截记录
 Title "最近被 Windows 拦截的记录（与 M18 相关的）"
 $events = Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 400 |
-  Where-Object { $_.Id -in 1123, 1124, 1121, 1122, 1116, 1117 -and $_.Message -match 'M18|m18-mcp' } |
+  Where-Object { $_.Id -in 1123, 1124, 1121, 1122, 1116, 1117 -and $_.Message -match 'M18' } |
   Select-Object -First 8
 if ($events) {
   foreach ($e in $events) {
@@ -50,7 +50,6 @@ if ($events) {
 $cands = @()
 $cands += Get-ChildItem (Join-Path $root 'dist\release\M18Console-Portable-*.zip') | ForEach-Object FullName
 $cands += Join-Path $root 'dist\M18Console\M18Console.exe'
-$cands += Join-Path $root 'dist\M18Console\mcp\m18-mcp.exe'
 $cands += $Paths
 $cands = $cands | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -Unique
 

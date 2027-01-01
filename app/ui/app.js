@@ -1,5 +1,5 @@
 const $ = (sel, root = document) => root.querySelector(sel);
-const KEY_GAP = 27; // 裁图、壁纸和相册共用固定的物理间隙补偿
+const KEY_GAP = 27; // 壁纸和待机画面共用的固定物理间隙补偿
 
 const MODE_NAMES = {
   solid: "常亮", rainbow: "彩虹", breathe: "呼吸",
@@ -192,7 +192,7 @@ function hardenBrowser() {
   }, { capture: true });
   document.addEventListener("selectstart", noDefault, { capture: true });
   document.addEventListener("dragstart", (e) => {
-    // 右键按住时不启动任何原生拖动；其余只允许显式标记 draggable 的元素（图标库瓦片）
+    // 右键按住时不启动任何原生拖动；其余只允许显式标记 draggable 的元素
     if (rightHeld || (e.buttons & 2)) { e.preventDefault(); return; }
     if (!(isEl(e.target) && e.target.closest("[draggable='true']"))) e.preventDefault();
   }, { capture: true });
@@ -261,7 +261,7 @@ function buildBoard() {
       <span class="cell-act" hidden></span>`;
     cell.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
-      // 灯效接管时点按键只交给灯效互动（由 effect-editor.js 的捕获监听转发），不选中普通按键编辑
+      // 时钟场景接管时点按键只交给时钟的按键动作，不选中普通按键编辑
       if (state?.effect?.active) return;
       selectKey(n);
     });
@@ -555,7 +555,7 @@ function bindRingPainting() {
 }
 
 /* ------------------------------------------------------------------ 选中与编辑 */
-/* 官方图标包 + 插件：直接读官方驱动目录，按包分组、展开时才加载图片 */
+/* 侧栏分区折叠状态（记在 localStorage） */
 const SIDE_STATE_KEY = "m18.sidebar.v2";
 const sideState = (() => {
   try { return JSON.parse(localStorage.getItem(SIDE_STATE_KEY) || "{}"); } catch { return {}; }
@@ -586,7 +586,7 @@ let ghostEl = null;
 function startGhost(srcEl, x, y, cls) {
   endGhost();
   const copy = srcEl.cloneNode(true);
-  ghostEl = window.M18GifClock?.clone(srcEl, copy) || copy;
+  ghostEl = copy;
   ghostEl.classList.add("drag-ghost");
   if (cls) ghostEl.classList.add(cls);
   ghostEl.style.left = `${x}px`;
@@ -602,10 +602,6 @@ function moveGhost(x, y) {
 function endGhost() {
   if (ghostEl) ghostEl.remove();
   ghostEl = null;
-}
-function dropTargetAt(x, y) {
-  const el = document.elementFromPoint(x, y);
-  return el ? el.closest(".cell, .ring-btn, .thumb, .icon-group img, .cp-icon") : null;
 }
 function clearDropHover() {
   document.querySelectorAll(".drop-hover").forEach((n) => n.classList.remove("drop-hover"));
@@ -665,7 +661,7 @@ function hideKeyMenu() {
   if (thumbMenuEl) thumbMenuEl.hidden = true;
 }
 
-/* 插件设置页（Property Inspector）：iframe 加载插件自带的设置网页，按官方协议注册 */
+/* 按键图标右键菜单：打开图标位置 / 导出到图片文件夹 */
 let thumbMenuEl = null;
 async function showThumbMenu(x, y) {
   if (!selectedKey) {
@@ -692,20 +688,7 @@ async function showThumbMenu(x, y) {
     });
   }
   const items = [];
-  if (info.sameFile) {
-    items.push(`<button data-target="source" title="${escHtml(info.source)}">打开图标位置</button>`);
-  } else if (info.encrypted) {
-    // 官方场景图标是加密的 .mbg：主入口给解密后的普通 GIF/PNG，原文件放在后面
-    items.push(`<button data-target="copy" title="${escHtml(info.copy)}">打开图标位置（已解密，可直接查看）</button>`);
-    if (info.sourceExists) {
-      items.push(`<button data-target="source" title="${escHtml(info.source)}">打开官方原文件（加密格式）</button>`);
-    }
-  } else {
-    items.push(info.sourceExists
-      ? `<button data-target="source" title="${escHtml(info.source)}">打开图标位置</button>`
-      : `<button disabled title="来源未知（例如从浏览器拖入的文件）">打开图标位置（来源未知）</button>`);
-    items.push(`<button data-target="copy" title="${escHtml(info.copy)}">打开控制台副本位置</button>`);
-  }
+  items.push(`<button data-target="source" title="${escHtml(info.source)}">打开图标位置</button>`);
   items.push(`<button data-target="export" title="复制到「图片 › M18 图标」，按场景和键号命名">导出到图片文件夹</button>`);
   thumbMenuEl.innerHTML = items.join("");
   thumbMenuEl.dataset.key = String(selectedKey);
@@ -825,7 +808,7 @@ function confirmDialog(message) {
   });
 }
 
-/* 新建场景：先选类型（普通 / 相册），再填名字 */
+/* 新建场景：先选类型（普通 / 时钟），再填名字 */
 function newSceneDialog() {
   return new Promise((resolve) => {
     const box = document.createElement("div");
@@ -994,7 +977,7 @@ const draftsCount = (k) => Object.keys(draftsFor(k)).length;
 let sceneNames = [];
 let sceneItems = [];          // 场景列表原始数据（含 sceneType）
 let sceneDragEndedAt = 0;     // 拖动排序刚结束，别把这一下当成单击
-let selectedScene = null;     // 列表里选中的场景（编辑区按它决定显示相册还是按键）
+let selectedScene = null;     // 列表里选中的场景
 /* 未保存的图标 / 程序 / 图片预览，按「键|触发方式」存（预保存）：
    放上去立即显示在键上和 Dock 上，点「保存」才写进服务端；
    换键、点空白都不丢，回来还在。 */
@@ -1122,7 +1105,7 @@ function readFormDraft() {
   };
 }
 
-// 草稿 → 提交用的 spec；「未绑定」「插件」返回 null
+// 草稿 → 提交用的 spec；「未绑定」返回 null
 function specFromDraft(d, key, gesture) {
   const t = d.type;
   if (t === "none") return null;
@@ -1296,7 +1279,7 @@ function fillActionForm(n) {
   return t;
 }
 
-/* 相册 / 灯效场景：按键只能设动作（存在场景自己的按键层里），不能放图片或图标 */
+/* 时钟场景：按键只能设动作（存在场景自己的按键层里），不能放图片或图标 */
 function keyLayerKind() {
   return state?.keyLayer?.kind || "";
 }
@@ -1700,22 +1683,17 @@ function applyState(s) {
   const d = s.device;
 
   const status = $("#status");
-  status.className = "status " + (d.yielded ? "off" : (d.connected ? "on" : "off"));
-  $("#status-text").textContent = d.yielded
-    ? "官方驱动运行中 · 已退让"
-    : (d.connected
-      ? `已连接 ${d.info?.firmware ? "· " + d.info.firmware : ""}`
-      : d.error || "未连接");
+  status.className = "status " + (d.connected ? "on" : "off");
+  $("#status-text").textContent = d.connected
+    ? `已连接 ${d.info?.firmware ? "· " + d.info.firmware : ""}`
+    : d.error || "未连接";
 
-  const offlineLong = !d.connected && !d.yielded && performance.now() > 6000;
-  $("#banner").classList.toggle("hidden", !s.officialRunning && !offlineLong);
-  if (s.officialRunning) {
+  const offlineLong = !d.connected && performance.now() > 6000;
+  $("#banner").classList.toggle("hidden", !offlineLong);
+  if (offlineLong) {
     $("#banner").textContent =
-      "检测到官方 Stream Dock 软件正在运行：两者会抢画面和灯光，日常使用建议只开一个（托盘里也要退出）。";
-  } else if (offlineLong) {
-    $("#banner").textContent =
-      "还没连上 M18：① 检查 / 重新插拔 USB 线 ② 关掉官方 Stream Dock 软件 ③ 确认压缩包已完整解压、ws-sdk 文件夹和 M18Console.exe 在一起"
-      + " ④ 安全软件拦截时选「允许」。仍不行可点右上「设备设置 → 重新连接并接管」。详见程序文件夹里的「使用说明.txt」。";
+      "还没连上 M18：① 检查 / 重新插拔 USB 线 ② 确认压缩包已完整解压、ws-sdk 文件夹和 M18Console.exe 在一起"
+      + " ③ 安全软件拦截时选「允许」。仍不行可点右上「设备设置 → 重新连接并接管」。详见程序文件夹里的「使用说明.txt」。";
   }
 
   const L = s.lighting;
@@ -2720,7 +2698,7 @@ function bindUI() {
     sceneNames = (r.items || []).map((i) => i.name);
     const c = $("#scene-count");
     if (c) c.textContent = String((r.items || []).length);
-    renderEditor();          // 切到相册场景时编辑区要跟着换成图片编辑
+    renderEditor();          // 场景列表变了，编辑区跟着刷新
   };
   window.m18ReloadScenes = reloadScenes;
   const importScene = async (file) => {
@@ -2853,14 +2831,14 @@ function bindUI() {
   });
 
   $("#quit").addEventListener("click", async () => {
-    if (!confirm("退出后控制台会停止，设备灯光由官方软件或固件默认接管。确定退出？")) return;
+    if (!confirm("退出后控制台会停止，设备灯光由固件默认接管。确定退出？")) return;
     await post("/api/quit");
     document.body.innerHTML =
       '<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#8b98a9;font-size:14px">控制台已退出，可以关闭此窗口。</div>';
   });
 }
 
-/* ------------------------------------------------------------------ 相册 */
+/* ------------------------------------------------------------------ 取消选中 */
 function bindDeselect() {
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !selectedKey) return;
