@@ -490,6 +490,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+        elif path == "/api/effect/preview.jpg":
+            # 时钟（灯效）场景的整板预览：效果宿主渲染出来的最新一帧
+            data = APP.effect_preview()
+            if not data:
+                # 场景刚切走、这一帧还没渲染出来：回 204，界面安静地等下个 tick，不刷 404 报错
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
         elif path == "/api/perf":
             # 灯效诊断：看看引擎是不是被卡住 / 写灯带是不是变慢
             p = APP._perf or {}
@@ -891,6 +906,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": APP.clear_key_action(int(body.get("key", 0)), str(body.get("gesture") or ""))})
         elif path == "/api/key/reset-nav":
             self._json({"ok": APP.reset_nav_key(int(body.get("key", 0)))})
+        elif path == "/api/key/simulate":
+            self._json({"ok": APP.simulate_press(int(body.get("key", 0)), str(body.get("gesture") or "press"))})
         elif path == "/api/device/wake":
             APP.screen_off = False
             APP._anim_pause_until = time.time() + 1.0

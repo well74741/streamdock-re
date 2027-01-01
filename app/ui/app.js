@@ -1678,6 +1678,62 @@ async function refreshState() {
   }
 }
 
+/* 时钟（灯效）场景：预览区整板图 + 外圈灯珠。宿主每帧渲染一整块 1000×740 的 JPEG，这里 ~10fps 拉最新一帧。 */
+let fxPreviewImg = null;
+let fxPreviewUrl = null;
+let fxPreviewTimer = 0;
+
+function stopEffectPreview() {
+  if (fxPreviewTimer) { clearTimeout(fxPreviewTimer); fxPreviewTimer = 0; }
+  if (fxPreviewUrl) { URL.revokeObjectURL(fxPreviewUrl); fxPreviewUrl = null; }
+  if (fxPreviewImg) { fxPreviewImg.hidden = true; fxPreviewImg.removeAttribute("src"); }
+}
+
+async function fxPreviewTick() {
+  fxPreviewTimer = 0;
+  const eff = state && state.effect;
+  if (!eff || !eff.active) return;
+  const t0 = performance.now();
+  try {
+    const res = await fetch(`/api/effect/preview.jpg?r=${eff.revision ?? 0}-${eff.previewRev ?? 0}-${Date.now()}`, { cache: "no-store" });
+    if (res.ok && (res.headers.get("Content-Type") || "").startsWith("image/")) {
+      const url = URL.createObjectURL(await res.blob());
+      const next = new Image();
+      next.src = url;
+      try { await next.decode(); } catch (_) { /* 没有 decode 就直接用 */ }
+      if (fxPreviewImg && state && state.effect && state.effect.active) {
+        const old = fxPreviewUrl;
+        fxPreviewUrl = url;
+        fxPreviewImg.src = url;
+        fxPreviewImg.hidden = false;
+        if (old) URL.revokeObjectURL(old);
+      } else {
+        URL.revokeObjectURL(url);
+      }
+    }
+  } catch (_) { /* 预览拉不到不影响设备 */ }
+  if (state && state.effect && state.effect.active) {
+    fxPreviewTimer = setTimeout(fxPreviewTick, Math.max(20, 100 - (performance.now() - t0)));
+  }
+}
+
+function applyEffectPreview(eff) {
+  const on = !!(eff && eff.active);
+  document.body.classList.toggle("effect-scene", on);
+  if (!on) { stopEffectPreview(); return; }
+  if (!fxPreviewImg) fxPreviewImg = $("#fx-board-preview");
+  if (!fxPreviewImg) {
+    const wrap = $("#ring-wrap");
+    if (!wrap) return;
+    fxPreviewImg = document.createElement("img");
+    fxPreviewImg.id = "fx-board-preview";
+    fxPreviewImg.alt = "时钟整板预览";
+    fxPreviewImg.hidden = true;
+    wrap.appendChild(fxPreviewImg);
+  }
+  if (!fxPreviewTimer) fxPreviewTick();
+}
+
 function applyState(s) {
   state = s;
   const d = s.device;
@@ -1772,6 +1828,7 @@ function applyState(s) {
     applyRotation();
     refreshBoard();
     renderEditor();
+    applyEffectPreview(s.effect);
   } catch (err) {
     console.error("控制台渲染失败", err);
     try {
@@ -2901,6 +2958,7 @@ function connectEvents() {
     } else if (msg.type === "effect") {
       if (state) state.effect = msg.effect || msg;
       renderEditor();
+      applyEffectPreview(state && state.effect);
     } else if (msg.type === "lighting") {
       if (state) state.lighting = { ...(state.lighting || {}), ...(msg.lighting || {}) };
       applyLighting(msg.lighting);

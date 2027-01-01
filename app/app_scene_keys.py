@@ -7,8 +7,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
+import time
 
-from core import log
+from core import KEY_COUNT, log
 
 NEXT_SCENE = {"type": "nav", "name": "下一场景"}
 LAYER_KEYS = range(1, 19)
@@ -19,9 +21,9 @@ class SceneKeysMixin:
     @classmethod
     def _layer_defaults(cls, kind: str) -> tuple[dict, dict]:
         """(短按动作, 手势) 的默认值；只在场景第一次建立按键层时写入，用户清掉的不会再补回。"""
-        # 时钟场景：短按、双击留空（屏幕显示整板时钟），长按切下一个场景
-        gestures = {k: {"long": dict(NEXT_SCENE)} for k in range(1, 16)}
-        return {}, gestures
+        # 时钟场景：点（短按）任意屏幕键切到下一个场景；长按 / 双击默认留空
+        actions = {k: dict(NEXT_SCENE) for k in range(1, 16)}
+        return actions, {}
 
     # -- 读写场景文件 -------------------------------------------------------- #
     def _layer_kind(self, data) -> str:
@@ -51,8 +53,39 @@ class SceneKeysMixin:
                 for g, spec in one.items():
                     cur.setdefault(g, spec)
                 gs[str(k)] = cur
-            page["actions"], page["gestures"], page["keyLayer"] = acts, gs, 1
+            page["actions"], page["gestures"], page["keyLayer"] = acts, gs, 2
             self._layer_save_file(path, data)
+        elif ensure and page.get("keyLayer") == 1:
+            # 旧版时钟场景：屏幕键默认是「长按 → 下一场景」。改成默认短按（点击）就切场景：
+            # 屏幕键上没有短按动作的，补成「短按 → 下一场景」，原来正好长按下一场景的搬过去（不重复）；
+            # 用户自己改过的长按 / 双击手势保留。16/18 的旧灯效翻页手势清掉。
+            changed = False
+            for k in range(1, 16):
+                sk = str(k)
+                one = gs.get(sk) if isinstance(gs.get(sk), dict) else {}
+                if sk not in acts:
+                    acts[sk] = dict(NEXT_SCENE)
+                    if one.get("long") == NEXT_SCENE:
+                        one.pop("long", None)
+                        if one:
+                            gs[sk] = one
+                        else:
+                            gs.pop(sk, None)
+                    changed = True
+            for k, old_name in ((16, "上一灯效页"), (18, "下一灯效页")):
+                sk = str(k)
+                one = gs.get(sk) if isinstance(gs.get(sk), dict) else {}
+                long_ = one.get("long")
+                if isinstance(long_, dict) and long_.get("type") == "nav" and long_.get("name") == old_name:
+                    one.pop("long", None)
+                    if one:
+                        gs[sk] = one
+                    else:
+                        gs.pop(sk, None)
+                    changed = True
+            page["actions"], page["gestures"], page["keyLayer"] = acts, gs, 2
+            if changed or page.get("keyLayer") != 2:
+                self._layer_save_file(path, data)
         out_a, out_g = {}, {}
         for k, spec in acts.items():
             try:
@@ -95,7 +128,7 @@ class SceneKeysMixin:
             pages = [{"name": name, "images": {}, "actions": {}}]
             data["pages"], data["page"] = pages, 0
         page = pages[0]
-        page["keyLayer"] = 1
+        page["keyLayer"] = 2
         if gesture in ("long", "double"):
             gs = page.get("gestures") if isinstance(page.get("gestures"), dict) else {}
             one = gs.get(str(key)) if isinstance(gs.get(str(key)), dict) else {}
@@ -189,3 +222,22 @@ class SceneKeysMixin:
             return None
         return {"actions": dict(layer["actions"]), "gestures": dict(layer["gestures"]),
                 "scene": layer["scene"], "kind": layer["kind"]}
+
+    # -- 调试 / 测试：模拟按一下设备上的键（和真实按键走同一入口） ---------- #
+    def simulate_press(self, key: int, gesture: str = "press") -> bool:
+        if not (1 <= key <= KEY_COUNT + 3) or gesture not in ("press", "long", "double"):
+            return False
+        if self.in_standby:
+            self._wake_from_standby()
+        hold = 0.8 if gesture == "long" else 0.06
+
+        def run():
+            for _ in range(2 if gesture == "double" else 1):
+                self._on_input(key, 1)
+                time.sleep(hold)
+                self._on_input(key, 0)
+                time.sleep(0.08)
+
+        threading.Thread(target=run, daemon=True).start()
+        log(f"模拟按键 {key}（{ {'press': '短按', 'long': '长按', 'double': '双击'}[gesture] }）")
+        return True

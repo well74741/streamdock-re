@@ -819,12 +819,12 @@ class ScenesMixin:
             if names:
                 return
             os.makedirs(SCENE_DIR, exist_ok=True)
-            _actions, gestures = self._layer_defaults("effect")
+            actions, gestures = self._layer_defaults("effect")
             scene = {
                 "sceneType": "effect",
                 "effect": {"items": ["时钟"], "index": 0, "description": "整板数字时钟（内置）"},
-                "pages": [{"name": "时钟", "images": {}, "keyLayer": 1,
-                           "actions": {}, "gestures": gestures}],
+                "pages": [{"name": "时钟", "images": {}, "keyLayer": 2,
+                           "actions": {str(k): v for k, v in actions.items()}, "gestures": gestures}],
                 "page": 0,
             }
             with open(os.path.join(SCENE_DIR, "时钟.json"), "w", encoding="utf-8") as fh:

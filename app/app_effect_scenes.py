@@ -71,7 +71,7 @@ class EffectScenesMixin:
         acts, gs = self._layer_defaults("effect")
         data = {"sceneType": "effect",
                 "effect": {"items": ["时钟"], "index": 0, "description": "整板数字时钟（内置）"},
-                "pages": [{"name": name, "images": {}, "keyLayer": 1,
+                "pages": [{"name": name, "images": {}, "keyLayer": 2,
                            "actions": {str(k): v for k, v in acts.items()},
                            "gestures": {str(k): v for k, v in gs.items()}}], "page": 0}
         try:
