@@ -89,6 +89,28 @@ class LightingMixin:
             self.lighting["mode"] = "custom"
             self._dirty = True
 
+    def _blank_leds(self) -> bool:
+        """息屏时灯带一起休眠：清掉单珠缓存和全灯颜色，不再留灯。"""
+        dev = self.device
+        try:
+            clear = getattr(dev, "clear_leds", None)
+            if clear:
+                ok = bool(clear())
+            else:
+                ok = bool(dev.set_leds(self._to_hw([[0, 0, 0]] * LED_COUNT)))
+        except Exception:  # noqa: BLE001
+            ok = False
+        self._frame_hash = None
+        self._dirty = True
+        return ok
+
+    def _resume_leds(self) -> None:
+        """唤醒后让灯带重新按当前灯光设置 / 时钟场景输出。"""
+        self._frame_hash = None
+        self._dirty = True
+        if getattr(self, "_effect_active", False) and hasattr(self, "effect_repaint"):
+            self.effect_repaint()
+
     def _lighting_ring(self, t: float, cfg: dict | None = None):
         """按「灯光」设置算外圈 22 颗颜色（不含正面两颗）。
 
@@ -110,13 +132,6 @@ class LightingMixin:
             ring = [[0, 0, 0]] * n
         elif mode == "solid":
             ring = [list(hex_to_rgb(cfg["color"]))] * n
-        elif mode == "gradient":
-            base = hex_to_rgb(cfg["color"])
-            second = [255 - base[0], 255 - base[1], 255 - base[2]]
-            ring = [
-                [int(base[j] + (second[j] - base[j]) * (i / (n - 1))) for j in range(3)]
-                for i in range(n)
-            ]
         elif mode == "rainbow":
             ring = [hsv(t * 0.15 * cfg["speed"] + i / n, 1.0, 1.0) for i in range(n)]
         elif mode == "breathe":
@@ -213,7 +228,7 @@ class LightingMixin:
                 frame[self._identify[0]] = [255, 255, 255]
             else:
                 frame = self._compute(t)
-            static = self.lighting["mode"] in ("off", "solid", "gradient", "custom") or (
+            static = self.lighting["mode"] in ("off", "solid", "custom") or (
                 self.lighting["mode"] == "ripple" and not self._ripples)
             h = hash(tuple(tuple(c) for c in frame))
             # 让位 / 静默 / 暂停写入 / 图片传输中，一律不碰灯带。
@@ -221,7 +236,8 @@ class LightingMixin:
             # 例外：涟漪正在扩散时照写（灯带一帧很小）。
             rippling = self.lighting["mode"] == "ripple" and bool(self._ripples)
             blocked = self.writes_paused or self.quiet or self.yielded
-            can_write = (not blocked) and not (self._pushing and not rippling)
+            # 息屏（含自动息屏）时灯带一起休眠，不再往设备写灯色
+            can_write = (not blocked) and not (self._pushing and not rippling) and not getattr(self, "screen_off", False)
 
             if static:
                 if can_write and self._dirty and h != self._frame_hash:
@@ -269,6 +285,10 @@ class LightingMixin:
         layer = self._layer_snapshot() if hasattr(self, "_layer_snapshot") else None
         acts = layer["actions"] if layer else self.key_actions
         gests = layer["gestures"] if layer else self.key_gestures
+        # 锁外算：_compute / effect_state 会拿 _effect_lock，而灯效宿主轮询 (/effects/poll)
+        # 持 _effect_lock 时还会拿 self.lock，两把锁顺序相反会死锁，把整个 /api/state 卡死。
+        frame = self._compute(time.time() - self._t0)
+        effect_snap = self.effect_state() if hasattr(self, "effect_state") else {"active": False}
         with self.lock:
             return {
                 "device": {
@@ -284,7 +304,7 @@ class LightingMixin:
                     "custom": self.lighting["custom"],
                 },
                 "screenBrightness": self.screen_brightness,
-                "frame": self._compute(time.time() - self._t0),
+                "frame": frame,
                 "wallpaper": {
                     "enabled": self.wallpaper_enabled,
                     "available": os.path.isfile(self.wallpaper_file),
@@ -314,7 +334,7 @@ class LightingMixin:
                 "edition": EDITION,
                 "dataDir": DATA_DIR,
                 "inStandby": self.in_standby,
-                "effect": self.effect_state() if hasattr(self, "effect_state") else {"active": False},
+                "effect": effect_snap,
                 "inputStats": dict(self.device.stats),
                 "lastResponse": getattr(self.device, "last_response", None),
                 "rotation": self.rotation,

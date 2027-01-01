@@ -671,6 +671,11 @@ class RenderMixin:
             dev.set_screen_brightness(0)
         except Exception:  # noqa: BLE001
             pass
+        # 灯带一起休眠（自动息屏、按键关屏、控制台关屏都走这里）
+        try:
+            self._blank_leds()
+        except Exception:  # noqa: BLE001
+            pass
         self._blanked = ok
         if ok:
             self.broadcast({"type": "status", "screenOff": True})
@@ -687,6 +692,10 @@ class RenderMixin:
             return False
         self._blanked = False
         try:
+            self._resume_leds()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             dev.wakeup()
         except Exception:  # noqa: BLE001
             pass
@@ -695,7 +704,7 @@ class RenderMixin:
         except Exception:  # noqa: BLE001
             return False
 
-    CONSOLE_LIGHT_MODES = ("solid", "rainbow", "breathe", "chase", "gradient", "ripple")
+    CONSOLE_LIGHT_MODES = ("solid", "rainbow", "breathe", "chase", "ripple")
 
     def console_action(self, op: str) -> str:
         """按键上的「控制台」动作：屏幕开关 / 屏蔽按键 / 灯光开关 / 灯光效果切换。"""

@@ -3,7 +3,7 @@ const KEY_GAP = 27; // 壁纸和待机画面共用的固定物理间隙补偿
 
 const MODE_NAMES = {
   solid: "常亮", rainbow: "彩虹", breathe: "呼吸",
-  chase: "流光", gradient: "渐变", ripple: "涟漪", custom: "自定义", off: "关闭",
+  chase: "流光", ripple: "涟漪", custom: "自定义", off: "关闭",
 };
 
 const MODE_DESC = {
@@ -11,7 +11,6 @@ const MODE_DESC = {
   rainbow: "色相沿灯圈循环流动，速度由「速度」控制。",
   breathe: "当前颜色整体明暗呼吸。",
   chase: "单点亮光沿灯圈追逐移动。",
-  gradient: "从当前颜色过渡到它的补色。",
   ripple: "按下按键时，从按键位置向四周扩散一圈涟漪光。",
   custom: "在灯圈上按住拖动逐颗上色，再涂一次覆盖。",
   off: "关闭灯带。",

@@ -425,6 +425,27 @@ class EffectsMixin:
         调用方必须检查 Origin/Host、限制 body<=MAX_EFFECT_BODY、从 Bearer 取 token，
         不支持 query token，不打印 Authorization。PermissionError->403，ValueError->400。
         """
+        if method == "GET" and path == "/effects/poll":
+            # 外圈灯色在会话锁之外算：_lighting_ring 要拿 self.lock，
+            # 而 snapshot 持 self.lock 时也会来拿 _effect_lock，锁序相反会死锁。
+            with self._effect_lock:
+                self._effect_authorize(token)
+                now = time.monotonic()
+                self._effect_last_poll = now
+                events = list(self._effect_events)
+                self._effect_events.clear()
+                audio = self._effect_audio.snapshot()
+                started = self._effect_started
+            ring = []
+            if hasattr(self, "_lighting_ring"):
+                try:
+                    ring = self._lighting_ring(time.time() - getattr(self, "_t0", 0.0))
+                except Exception as exc:  # noqa: BLE001
+                    self._effect_log("error", f"内置灯光计算失败：{exc}")
+                    ring = []
+            return {"events": events, "audio": audio,
+                    "time": (now - started) * 1000,
+                    "parallel": self._effect_parallel(), "ring": ring}
         with self._effect_lock:
             self._effect_authorize(token)
             now = time.monotonic()
@@ -438,21 +459,6 @@ class EffectsMixin:
                         # 物理间隙补偿：单键 64px、键间 27px（拼成 428×246 无缝逻辑画布）
                         "keySize": KEY_SIZE, "keyGap": KEY_GAP,
                         "fps": 25, "screenFps": 20, "imageBudget": 60}
-            if method == "GET" and path == "/effects/poll":
-                self._effect_last_poll = now
-                events = list(self._effect_events)
-                self._effect_events.clear()
-                # 外圈 22 颗按「灯光」设置区的内置灯效实时计算（模式 / 颜色 / 速度 / 反向 / 自定义 / 涟漪）
-                ring = []
-                if hasattr(self, "_lighting_ring"):
-                    try:
-                        ring = self._lighting_ring(time.time() - getattr(self, "_t0", 0.0))
-                    except Exception as exc:  # noqa: BLE001
-                        self._effect_log("error", f"内置灯光计算失败：{exc}")
-                        ring = []
-                return {"events": events, "audio": self._effect_audio.snapshot(),
-                        "time": (now - self._effect_started) * 1000,
-                        "parallel": self._effect_parallel(), "ring": ring}
             if method == "POST" and path == "/effects/frame":
                 return self.receive_effect_frame(token, body)
             if method == "POST" and path == "/effects/log":
@@ -580,7 +586,8 @@ class EffectsMixin:
             black_due = dark and now >= self._effect_next_black
             if (push and now - self._effect_last_led >= 1 / 25
                     and (digest != self._effect_led_hash or black_due)
-                    and not self._effect_blocked() and not getattr(self, "_pushing", False)):
+                    and not self._effect_blocked() and not getattr(self, "_pushing", False)
+                    and not getattr(self, "screen_off", False)):
                 self._effect_last_led = now
                 if dark:
                     ok = self._clear_effect_leds(frame)

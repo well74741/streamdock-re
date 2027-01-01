@@ -611,7 +611,7 @@ class Handler(BaseHTTPRequestHandler):
         # 息屏状态下，任何控制台操作都先把屏幕点亮（睡眠接口本身除外）
         if APP.screen_off and path not in ("/api/device/sleep", "/api/quit", "/api/state", "/api/effects", "/api/effects/input"):
             APP.wake_from_console(path)
-        elif path == "/api/lighting":
+        if path == "/api/lighting":
             APP.set_lighting(body)
             self._json(APP.snapshot())
         elif path == "/api/lighting/custom":

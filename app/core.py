@@ -120,7 +120,7 @@ CODE_TO_KEY = {
     0x25: 16, 0x30: 17, 0x31: 18,
 }
 
-MODES = ["off", "solid", "rainbow", "breathe", "chase", "gradient", "ripple", "custom"]
+MODES = ["off", "solid", "rainbow", "breathe", "chase", "ripple", "custom"]
 DEFAULT_LIGHTING = {"mode": "chase", "color": "#00aaff", "speed": 2.0, "brightness": 100}
 CONSOLE_LABELS = {"screen": "屏幕开关", "mute": "屏蔽按键开关",
                   "light": "灯光开关", "lightfx": "灯光效果切换"}
