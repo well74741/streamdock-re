@@ -38,6 +38,7 @@ from core import (  # noqa: F401
     data_path,
     foreground_app,
     log,
+    media_seek,
     mouse_action,
     hotkey_down,
     hotkey_up,
@@ -1097,6 +1098,11 @@ class ScenesMixin:
 
         if kind == "media":
             action = act.get("action", "")
+            if action in ("ff", "rw"):
+                ok, detail = media_seek(15 if action == "ff" else -15)
+                log(f"按键 {key} → 媒体键 {MEDIA_LABELS.get(action, ('', action))[1]} "
+                    f"{'✓ ' + detail if ok else '✗ ' + detail}")
+                return
             vk = MEDIA_LABELS.get(action, ("", ""))[0]
             ok = bool(vk) and send_hotkey(vk)
             log(f"按键 {key} → 媒体键 {MEDIA_LABELS.get(action, ('', action))[1]} {'✓' if ok else '✗'}")

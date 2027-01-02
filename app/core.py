@@ -194,6 +194,9 @@ MEDIA_LABELS = {
     "mute": ("volumemute", "静音"),
     "volup": ("volumeup", "音量 +"),
     "voldown": ("volumedown", "音量 −"),
+    # 快进 / 快退：没有对应的系统按键，改走 Windows 媒体会话（SMTC）调播放位置
+    "ff": ("", "快进 15 秒"),
+    "rw": ("", "快退 15 秒"),
     # 不是系统按键，由控制台自己调屏幕亮度（官方「亮度」动作导入后也落到这里）
     "brightup": ("", "屏幕亮度 +"),
     "brightdown": ("", "屏幕亮度 −"),
@@ -311,6 +314,47 @@ def send_hotkey(combo: str) -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+_SEEK_LOCK = threading.Lock()
+
+
+def media_seek(delta: int) -> tuple[bool, str]:
+    """快进 / 快退当前正在播放的媒体（正数快进、负数快退，单位秒）。
+
+    发系统多媒体键没有快进 / 快退的虚拟键码，这里调用 Windows 的媒体会话
+    （SMTC，GlobalSystemMediaTransportControlsSession）把播放位置往前 / 往后挪。
+    浏览器（Chrome / Edge）和接入了 Windows 媒体控制的播放器都适用。
+    返回 (是否成功, 说明文字)。
+    """
+    script = os.path.join(HERE, "media_seek.ps1")
+    if not os.path.isfile(script):
+        return False, "缺少 media_seek.ps1"
+    with _SEEK_LOCK:
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", script, "-Delta", str(int(delta))],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=12, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return False, f"调用失败：{exc}"
+    for line in (proc.stdout or "").splitlines():
+        if not line.startswith("M18SEEK|"):
+            continue
+        parts = line.strip().split("|")
+        if len(parts) >= 5 and parts[1] == "OK":
+            return True, f"{parts[2]} {parts[3]} → {parts[4]}"
+        code = parts[2] if len(parts) > 2 else ""
+        app = parts[3] if len(parts) > 3 else ""
+        msg = {
+            "NO_SESSION": "没有找到媒体会话（先播放音频 / 视频再按）",
+            "NO_TIMELINE": "当前媒体没有提供进度信息",
+            "REJECTED": "播放器没有接受这次调节",
+        }.get(code, "播放器不支持调节进度")
+        return False, msg + (f"（{app}）" if app else "")
+    return False, "没有收到系统的回应"
 
 
 # -- SendInput：输入任意文字（含中文）、鼠标 ---------------------------------- #

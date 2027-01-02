@@ -1153,7 +1153,10 @@ function draftLabel(d) {
   if (t === "text") return val;
   if (t === "mouse") return `鼠标：${d.mouse}`;
   if (t === "window") return `窗口：${d.window}`;
-  if (t === "media") return `媒体键：${d.media}`;
+  if (t === "media") {
+    const opt = document.querySelector(`#sel-media option[value="${d.media}"]`);
+    return `媒体键：${opt ? opt.textContent.trim() : d.media}`;
+  }
   if (t === "macro") return "宏";
   return val ? `打开：${val}` : t;
 }

@@ -223,6 +223,7 @@ def main() -> int:
         "--add-data", f"{os.path.join(APP, 'icon.ico')}{SEP}.",
         "--add-data", f"{os.path.join(APP, 'icon.png')}{SEP}.",
         "--add-data", f"{os.path.join(APP, 'config.example.json')}{SEP}.",
+        "--add-data", f"{os.path.join(APP, 'media_seek.ps1')}{SEP}.",
         # 官方 Python SDK 是以「数据目录」形式带进来的，PyInstaller 静态分析看不到它的 import，
         # 这里把它用到的标准库显式列上（少了 platform 会报 No module named 'platform'）
         "--hidden-import", "platform",
